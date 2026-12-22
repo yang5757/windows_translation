@@ -1,0 +1,61 @@
+# 项目偏好，由 Agent 读取。安装器不执行项目命令。缺省项见主控执行等级说明。
+schema: 2
+project:
+  name: windows_translation
+  stack: dotnet9-wpf-windows
+  reply_language: auto
+controller:
+  name: poteto-mode
+  enabled: true
+  mode: standard         # lite / standard / strict
+  entry: automatic       # automatic / manual
+routing:
+  complexity: auto       # auto / L0 ... L4，不能降低实际风险
+  fallback: dev-figure-it-out
+principles:
+  load_index: true
+  load_details: on_demand
+  explain_decisions: auto
+execution:
+  task_list: auto
+  require_skip_reason: true
+  phase_verification: true
+  max_stalled_iterations: 2
+delegation:
+  enabled: auto          # auto 或 false，须另有授权
+  max_workers: 3
+  max_depth: 1
+  isolate_writes: true
+review:
+  enabled: true
+  deslop: true
+  interrogate: auto
+  independent_review: preferred
+verification:
+  required: true
+  real_artifact: preferred
+  regression: auto
+context:
+  checkpoints: auto
+  handoff: true
+memory:
+  enabled: true
+  learning: record       # propose / record / off
+audit:
+  enabled: auto          # auto / true / false
+  format: tsv
+permissions:
+  auto_commit: false
+  auto_push: false
+  auto_create_pr: false
+  auto_deploy: false
+workflow:
+  test_first: auto       # auto / preferred
+commands:
+  setup: "dotnet restore WindowsTranslation.sln"
+  start: "dotnet run --project src/WindowsTranslation.App/WindowsTranslation.App.csproj"
+  lint: null
+  typecheck: "dotnet build WindowsTranslation.sln -c Debug --nologo"
+  test: "dotnet test WindowsTranslation.sln -c Debug --nologo"
+  build: "dotnet build WindowsTranslation.sln -c Release --nologo"
+  smoke: null

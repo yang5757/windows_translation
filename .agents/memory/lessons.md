@@ -1,0 +1,38 @@
+# 项目经验
+
+只保留可复用且经验证的经验。每条写清触发条件、曾经的误判、有用的检查和回归测试位置。避免保存原始对话、凭据与个人偏好推断。
+
+## 1. RapidOCR 在正向桌面截图上的默认参数陷阱（角度翻转 + 1024px 降采样）
+- **触发条件**：使用 `RapidOcrNet` 识别高分辨率桌面窗口（1080p/2K/4K）或包含短数字（如 `2027`、`839`）的正向界面截图。
+- **曾经的误判**：直接沿用 `RapidOcrOptions.Default`（`DoAngle=true`、`ImgResize=1024`、`BoxScoreThresh=0.5`），导致部分正向行被误判 180° 翻转（`2027`→`0272`、整行乱码），且大窗口小字被缩糊漏识。
+- **已验证做法**：桌面正向场景关闭角度翻转（`DoAngle=false, MostAngle=false`），`ImgResize` 自适应至最高 `2400px`，小区域（`< 880px`）先做 `2×` CatmullRom 超分再反算坐标，检测阈值放宽至 `BoxScoreThresh=0.42, BoxThresh=0.25, UnClipRatio=1.75`。
+- **验证位置**：`src/WindowsTranslation.Capture/Ocr/RapidOcrOnnxEngine.cs`、`tests/WindowsTranslation.Tests/CaptureOcrLayoutTests.cs`。
+
+## 2. RapidOcrNet 内置词表为纯拉丁模型，遇中文界面会输出高置信度拉丁幻觉
+- **触发条件**：仅依赖 NuGet 默认携带的 `latin_PP-OCRv5_rec_mobile_infer.onnx` 扫描中文或中英混排窗口。
+- **曾经的误判**：以为高置信度过滤即可清除误识，实测拉丁模型会把汉字强行输出为高置信度（0.85~1.0）乱码英文。
+- **已验证做法**：优先加载 PP-OCRv5 中英双语识别模型（`ch_PP-OCRv5_rec_mobile.onnx` + `ppocrv5_dict.txt`）；在仅剩拉丁模型兜底时，于 `FallbackOcrEngine` 并行运行 WinRT 中文 OCR 替换重叠 CJK 区域的拉丁幻觉。
+- **验证位置**：`src/WindowsTranslation.Capture/Ocr/RapidOcrModelLocator.cs`、`src/WindowsTranslation.Capture/Ocr/FallbackOcrEngine.cs`、`tests/WindowsTranslation.Tests/CaptureOcrLayoutTests.cs`（`FallbackOcrEngine_MergeLatinRapidWithWinRtCjk_ReplacesChineseHallucinationsKeepsEnglish`）。
+
+## 3. 版面分栏与段落合并不能依赖单行投影和固定行距比例
+- **触发条件**：文章包含单行多图标栏（如点赞/评论/转发计数）、宽松行距（1.6x~1.8x）或中文首行缩进段落。
+- **曾经的误判**：(1) 仅按左右元素数量判定垂直栏沟，导致单行社交图标栏触发假分栏并把通栏正文逐行切碎；(2) 使用固定 `0.52×` 或 `0.85×` 行高作为断段阈值，无法同时适配紧凑文章与宽松行距网页。
+- **已验证做法**：分栏沟要求左右两侧各自至少存在 2 个独立垂直行且合并连续通栏段；段内行距改用当前栏正间距的 35% 分位数自适应估算，同时支持中文 2 字首行缩进合并。
+- **验证位置**：`src/WindowsTranslation.Capture/Layout/SkiaLayoutAnalyzer.cs`、`tests/WindowsTranslation.Tests/CaptureOcrLayoutTests.cs`。
+
+## 4. WPF `AllowsTransparency="True"` 全屏框选窗口必须设置非空命中背景
+- **触发条件**：编写透明遮罩窗（如屏幕框选工具）且上层图形元素设置 `IsHitTestVisible="False"`。
+- **曾经的误判**：根 `Grid` 未显式设置 `Background`（默认为 `null`），导致 WPF 将所有鼠标点击直接穿透到底层窗口，画框事件永远不触发。
+- **已验证做法**：在接收鼠标事件的根容器设置 `Background="#01000000"`（视觉透明、命中 100% 有效）并处理 `LostMouseCapture`。
+- **验证位置**：`src/WindowsTranslation.App/Windows/RegionSelectionWindow.xaml`、`src/WindowsTranslation.App/Windows/RegionSelectionWindow.xaml.cs`。
+
+## 5. 火山引擎豆包语音合成 3.0 与旧版 V3 接口协议完全不同
+- **触发条件**：接入控制台「语音合成 3.0（`Doubao-Seed-TTS-3.0`）」时沿用 `openspeech.bytedance.com/api/v3/tts/unidirectional` 与 `X-Api-Resource-Id`。
+- **曾经的误判**：将「API V3」误等同于「语音合成 3.0 模型」，导致已开通 3.0 但未开通 1.0/2.0 的账号报 `45000030 requested resource not granted`。
+- **已验证做法**：核实官方文档后按新端点 `POST https://voice.cn-beijing.volces.com/api/v3/text-to-speech/{voice_id}/streaming` + `X-Api-Key` + `model_id: doubao-seed-tts-3.0` + JSONL `ready/audio/final/error` 实现原生支持，并保留旧版路由兼容。
+- **验证位置**：`src/WindowsTranslation.Providers/Tts/DoubaoTtsV3Provider.cs`、`tests/WindowsTranslation.Tests/ProvidersTests.cs`（`DoubaoTtsV3Provider_SeedTts3Protocol_Url_Headers_Body_JsonlAudioAndError`）。
+
+## 6. Windows 桌面端重新编译前需确认目标构建产物未被运行中进程占用
+- **触发条件**：用户已在桌面启动 `bin/Release/.../WindowsTranslation.App.exe` 时直接执行 `dotnet build -c Release`。
+- **曾经的误判**：以为构建命令只是慢，实际 MSBuild 会因 exe 文件锁重试等待直至超时；若只重编 Debug，用户重开旧 Release 路径仍会跑老代码。
+- **已验证做法**：构建前先检查 `Get-Process WindowsTranslation.App`，有占用时明确告知用户退出后再覆盖 Release，或显式区分 Debug/Release 更新状态。
