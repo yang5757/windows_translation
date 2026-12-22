@@ -1,0 +1,435 @@
+using SkiaSharp;
+using WindowsTranslation.Capture;
+using WindowsTranslation.Capture.Capture;
+using WindowsTranslation.Capture.Layout;
+using WindowsTranslation.Capture.Ocr;
+using WindowsTranslation.Core.Interfaces;
+using WindowsTranslation.Core.Models;
+using Xunit;
+
+namespace WindowsTranslation.Tests;
+
+public sealed class CaptureOcrLayoutTests
+{
+    [Fact]
+    public void CaptureModule_CreateDefault_ReturnsAllServices()
+    {
+        var services = CaptureModule.CreateDefault();
+
+        Assert.NotNull(services.CaptureService);
+        Assert.NotNull(services.OcrEngineFactory);
+        Assert.NotNull(services.LayoutAnalyzer);
+
+        var statuses = services.OcrEngineFactory.GetEngineStatuses(new OcrSettings());
+        Assert.Equal(2, statuses.Count);
+        Assert.Contains(statuses, s => s.Kind == OcrEngineKind.RapidOcrOnnx);
+        Assert.Contains(statuses, s => s.Kind == OcrEngineKind.WinRtOcr);
+    }
+
+    [Fact]
+    public void ImageMetricsHelper_VisualHash_IsDeterministicAndSensitiveToChanges()
+    {
+        var imgA = CreateSyntheticTextPng(400, 200, SKColors.White, SKColors.Black, "Hello Translation", 32);
+        var imgB = CreateSyntheticTextPng(400, 200, SKColors.White, SKColors.Black, "Hello Translation", 32);
+        var imgC = CreateSyntheticTextPng(400, 200, SKColors.White, SKColors.Black, "Different Content!", 32);
+
+        var hashA = ImageMetricsHelper.ComputeVisualHash(imgA);
+        var hashB = ImageMetricsHelper.ComputeVisualHash(imgB);
+        var hashC = ImageMetricsHelper.ComputeVisualHash(imgC);
+
+        Assert.NotEqual(0UL, hashA);
+        Assert.Equal(hashA, hashB);
+        Assert.NotEqual(hashA, hashC);
+    }
+
+    [Fact]
+    public void ImageMetricsHelper_ProtectedBlackFrameDetection_DistinguishesBlackFromDarkTheme()
+    {
+        using var pureBlack = new SKBitmap(200, 120);
+        using (var c = new SKCanvas(pureBlack))
+        {
+            c.Clear(SKColors.Black);
+        }
+
+        using var darkTheme = new SKBitmap(200, 120);
+        using (var c = new SKCanvas(darkTheme))
+        {
+            c.Clear(new SKColor(22, 25, 34));
+        }
+
+        Assert.True(ImageMetricsHelper.IsLikelyProtectedBlackFrame(pureBlack));
+        Assert.False(ImageMetricsHelper.IsLikelyProtectedBlackFrame(darkTheme));
+    }
+
+    [Fact]
+    public async Task Win32WindowCaptureService_HandlesInvalidRequestsGracefully()
+    {
+        var service = new Win32WindowCaptureService();
+
+        var invalidRegion = await service.CaptureAsync(new CaptureRequest(CaptureMode.Region, ScreenRegion: new PixelRect(10, 10, 1, 1)));
+        Assert.False(invalidRegion.Success);
+        Assert.Equal(CaptureFailureReason.InvalidRegion, invalidRegion.FailureReason);
+
+        var missingRegion = await service.CaptureAsync(new CaptureRequest(CaptureMode.Region, ScreenRegion: null));
+        Assert.False(missingRegion.Success);
+        Assert.Equal(CaptureFailureReason.InvalidRegion, missingRegion.FailureReason);
+
+        var invalidWindow = await service.CaptureAsync(new CaptureRequest(CaptureMode.WholeWindow, TargetWindowHandle: (nint)0x7FFFFFF));
+        Assert.False(invalidWindow.Success);
+        Assert.Equal(CaptureFailureReason.WindowNotFound, invalidWindow.FailureReason);
+
+        Assert.Null(service.GetWindowInfo(0));
+
+        var windows = service.EnumerateVisibleWindows();
+        if (windows.Count > 0)
+        {
+            var excluded = service.EnumerateVisibleWindows(windows[0].Handle);
+            Assert.DoesNotContain(excluded, w => w.Handle == windows[0].Handle);
+        }
+    }
+
+    [Fact]
+    public void RapidOcrModelLocator_FindsBundledAndCustomModels()
+    {
+        var bundled = RapidOcrModelLocator.Locate(null);
+        Assert.True(bundled.IsComplete, bundled.Detail);
+        Assert.True(File.Exists(bundled.DetPath));
+        Assert.True(File.Exists(bundled.ClsPath));
+        Assert.True(File.Exists(bundled.RecPath));
+        Assert.True(File.Exists(bundled.KeysPath));
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "wt-custom-ocr-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            File.WriteAllText(Path.Combine(tempDir, "custom_det.onnx"), "det");
+            File.WriteAllText(Path.Combine(tempDir, "custom_cls.onnx"), "cls");
+            File.WriteAllText(Path.Combine(tempDir, "custom_rec.onnx"), "rec");
+            File.WriteAllText(Path.Combine(tempDir, "custom_keys.txt"), "a\nb\n");
+
+            var custom = RapidOcrModelLocator.Locate(tempDir);
+            Assert.True(custom.IsComplete, custom.Detail);
+            Assert.Equal(Path.GetFullPath(tempDir), custom.Directory);
+            Assert.EndsWith("custom_det.onnx", custom.DetPath, StringComparison.OrdinalIgnoreCase);
+            Assert.EndsWith("custom_keys.txt", custom.KeysPath, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RapidOcrOnnxEngine_RecognizesSyntheticEnglishTextEndToEnd()
+    {
+        using var engine = new RapidOcrOnnxEngine();
+        Assert.True(engine.IsAvailable, engine.StatusDetail);
+
+        var png = CreateSyntheticTextPng(640, 180, SKColors.White, SKColors.Black, "Hello Windows Translation", 40);
+        var result = await engine.RecognizeAsync(png);
+
+        Assert.Equal(OcrEngineKind.RapidOcrOnnx, result.EngineUsed);
+        Assert.NotEmpty(result.Lines);
+        var joined = string.Join(" ", result.Lines.Select(l => l.Text));
+        Assert.Contains("Hello", joined, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Translation", joined, StringComparison.OrdinalIgnoreCase);
+        Assert.All(result.Lines, line =>
+        {
+            Assert.False(line.Bounds.IsEmpty);
+            Assert.InRange(line.Bounds.X, 0, 640);
+            Assert.InRange(line.Bounds.Y, 0, 180);
+            Assert.InRange(line.Confidence, 0f, 1f);
+        });
+    }
+
+    [Fact]
+    public async Task WinRtOcrEngine_RecognizesSyntheticTextWhenAvailable()
+    {
+        var engine = new WinRtOcrEngine("en-US");
+        if (!engine.IsAvailable)
+        {
+            return;
+        }
+
+        var png = CreateSyntheticTextPng(640, 180, SKColors.White, SKColors.Black, "Windows OCR 2026", 42);
+        var result = await engine.RecognizeAsync(png);
+
+        Assert.Equal(OcrEngineKind.WinRtOcr, result.EngineUsed);
+        Assert.NotEmpty(result.Lines);
+        var joined = string.Join(" ", result.Lines.Select(l => l.Text));
+        Assert.Contains("Windows", joined, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task OcrEngineFactory_FallbackLogic_HandlesUnavailableAndRuntimeFailure()
+    {
+        var fakeRapidUnavailable = new FakeOcrEngine(OcrEngineKind.RapidOcrOnnx, available: false, text: "rapid");
+        var fakeWinRt = new FakeOcrEngine(OcrEngineKind.WinRtOcr, available: true, text: "winrt-result");
+
+        var factory1 = new DefaultOcrEngineFactory(_ => fakeRapidUnavailable, _ => fakeWinRt);
+        var engine1 = factory1.GetEngine(new OcrSettings
+        {
+            PreferredEngine = OcrEngineKind.RapidOcrOnnx,
+            FallbackToWinRt = true
+        });
+
+        var res1 = await engine1.RecognizeAsync([1, 2, 3]);
+        Assert.Equal(OcrEngineKind.WinRtOcr, res1.EngineUsed);
+        Assert.Equal("winrt-result", res1.Lines[0].Text);
+        Assert.False(string.IsNullOrWhiteSpace(res1.Warning));
+
+        var fakeRapidThrows = new FakeOcrEngine(OcrEngineKind.RapidOcrOnnx, available: true, throwOnRecognize: true);
+        var factory2 = new DefaultOcrEngineFactory(_ => fakeRapidThrows, _ => fakeWinRt);
+
+        var engine2 = factory2.GetEngine(new OcrSettings
+        {
+            PreferredEngine = OcrEngineKind.RapidOcrOnnx,
+            FallbackToWinRt = true
+        });
+        var res2 = await engine2.RecognizeAsync([1, 2, 3]);
+        Assert.Equal(OcrEngineKind.WinRtOcr, res2.EngineUsed);
+        Assert.Contains("降级", res2.Warning ?? string.Empty);
+
+        var engineNoFallback = factory2.GetEngine(new OcrSettings
+        {
+            PreferredEngine = OcrEngineKind.RapidOcrOnnx,
+            FallbackToWinRt = false
+        });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => engineNoFallback.RecognizeAsync([1, 2, 3]));
+
+        var engineDirectWinRt = factory2.GetEngine(new OcrSettings
+        {
+            PreferredEngine = OcrEngineKind.WinRtOcr
+        });
+        var resDirect = await engineDirectWinRt.RecognizeAsync([1, 2, 3]);
+        Assert.Equal(OcrEngineKind.WinRtOcr, resDirect.EngineUsed);
+        Assert.Null(resDirect.Warning);
+    }
+
+    [Fact]
+    public void SkiaLayoutAnalyzer_DetectsDarkThemeAndBlockColors()
+    {
+        var darkBg = new SKColor(22, 25, 34);
+        var lightFg = new SKColor(240, 244, 248);
+        var png = CreateSyntheticTextPng(600, 260, darkBg, lightFg, "Dark Mode Heading", 36);
+
+        var ocr = new OcrResult(
+            [new OcrLine("Dark Mode Heading", new PixelRect(40, 60, 420, 44), 0.96f)],
+            OcrEngineKind.RapidOcrOnnx,
+            TimeSpan.FromMilliseconds(15));
+
+        var analyzer = new SkiaLayoutAnalyzer();
+        var doc = analyzer.Analyze(png, 600, 260, ocr);
+
+        Assert.True(doc.IsDarkTheme);
+        Assert.True(doc.PageBackgroundColor.IsDark);
+        Assert.Single(doc.Blocks);
+        Assert.True(doc.Blocks[0].BackgroundColor.IsDark);
+        Assert.False(doc.Blocks[0].ForegroundColor.IsDark);
+        Assert.False(doc.RecommendBilingualReader);
+    }
+
+    [Fact]
+    public void SkiaLayoutAnalyzer_MergesParagraphsClassifiesKindsAndRejoinsHyphens()
+    {
+        var png = CreateSolidPng(800, 600, SKColors.White);
+        var ocr = new OcrResult(
+            [
+                new OcrLine("Document Overview", new PixelRect(40, 30, 340, 36), 0.98f),
+                new OcrLine("This is the first line of a multi-line transla-", new PixelRect(40, 90, 560, 20), 0.95f),
+                new OcrLine("tion paragraph that should be merged smoothly.", new PixelRect(40, 116, 540, 20), 0.95f),
+                new OcrLine("• First bullet point", new PixelRect(40, 170, 260, 20), 0.95f),
+                new OcrLine("• Second bullet point", new PixelRect(40, 200, 280, 20), 0.95f),
+                new OcrLine("Save", new PixelRect(620, 520, 80, 20), 0.96f)
+            ],
+            OcrEngineKind.RapidOcrOnnx,
+            TimeSpan.FromMilliseconds(20));
+
+        var analyzer = new SkiaLayoutAnalyzer();
+        var doc = analyzer.Analyze(png, 800, 600, ocr);
+
+        Assert.Equal(5, doc.Blocks.Count);
+
+        Assert.Equal(DocumentBlockKind.Heading, doc.Blocks[0].Kind);
+        Assert.Equal("Document Overview", doc.Blocks[0].SourceText);
+        Assert.True(doc.Blocks[0].IsBold);
+
+        Assert.Equal(DocumentBlockKind.Paragraph, doc.Blocks[1].Kind);
+        Assert.Contains("translation paragraph", doc.Blocks[1].SourceText);
+
+        Assert.Equal(DocumentBlockKind.ListItem, doc.Blocks[2].Kind);
+        Assert.Equal("First bullet point", doc.Blocks[2].SourceText);
+
+        Assert.Equal(DocumentBlockKind.ListItem, doc.Blocks[3].Kind);
+        Assert.Equal("Second bullet point", doc.Blocks[3].SourceText);
+
+        Assert.Equal(DocumentBlockKind.UiLabel, doc.Blocks[4].Kind);
+        Assert.Equal("Save", doc.Blocks[4].SourceText);
+    }
+
+    [Fact]
+    public void SkiaLayoutAnalyzer_PreservesMultiColumnReadingOrder()
+    {
+        var png = CreateSolidPng(1000, 700, SKColors.White);
+        var ocr = new OcrResult(
+            [
+                // Full-width top title
+                new OcrLine("Two Column Technical Article", new PixelRect(40, 20, 880, 38), 0.98f),
+                // Left column lines
+                new OcrLine("Left column line one starts the introduction.", new PixelRect(40, 100, 380, 20), 0.95f),
+                new OcrLine("Left column line two continues the same topic.", new PixelRect(40, 126, 380, 20), 0.95f),
+                new OcrLine("Left column second paragraph starts here.", new PixelRect(40, 190, 380, 20), 0.95f),
+                // Right column lines (notice interleaved Y coordinates with left column!)
+                new OcrLine("Right column line one discusses architecture.", new PixelRect(520, 100, 400, 20), 0.95f),
+                new OcrLine("Right column line two finishes that section.", new PixelRect(520, 126, 400, 20), 0.95f),
+                new OcrLine("Right column second paragraph closes out.", new PixelRect(520, 190, 400, 20), 0.95f),
+                // Full-width bottom footer
+                new OcrLine("Copyright 2026 Full Width Footer Banner Text Here", new PixelRect(40, 560, 880, 20), 0.95f)
+            ],
+            OcrEngineKind.RapidOcrOnnx,
+            TimeSpan.FromMilliseconds(20));
+
+        var analyzer = new SkiaLayoutAnalyzer();
+        var doc = analyzer.Analyze(png, 1000, 700, ocr);
+
+        var ordered = doc.Blocks.OrderBy(b => b.ReadingOrder).ToList();
+        Assert.True(ordered.Count >= 4);
+        Assert.Contains("Two Column", ordered[0].SourceText);
+
+        var leftIndices = ordered.Where(b => b.SourceText.Contains("Left column")).Select(b => b.ReadingOrder).ToList();
+        var rightIndices = ordered.Where(b => b.SourceText.Contains("Right column")).Select(b => b.ReadingOrder).ToList();
+        var footerIndex = ordered.Single(b => b.SourceText.Contains("Footer")).ReadingOrder;
+
+        Assert.NotEmpty(leftIndices);
+        Assert.NotEmpty(rightIndices);
+        Assert.True(leftIndices.Max() < rightIndices.Min(), "All left-column blocks must precede right-column blocks.");
+        Assert.True(rightIndices.Max() < footerIndex, "Footer must come after both columns.");
+    }
+
+    [Fact]
+    public void SkiaLayoutAnalyzer_DetectsNonTextImageRegionsAndRecommendsReaderForDenseArticles()
+    {
+        using var bmp = new SKBitmap(900, 800);
+        using (var canvas = new SKCanvas(bmp))
+        {
+            canvas.Clear(SKColors.White);
+
+            // Draw a rich non-text illustration/chart box in the middle
+            var chartRect = new SKRect(80, 260, 420, 480);
+            using var bgPaint = new SKPaint { Color = new SKColor(28, 64, 128), Style = SKPaintStyle.Fill };
+            canvas.DrawRect(chartRect, bgPaint);
+
+            using var bar1 = new SKPaint { Color = new SKColor(245, 158, 11), Style = SKPaintStyle.Fill };
+            using var bar2 = new SKPaint { Color = new SKColor(16, 185, 129), Style = SKPaintStyle.Fill };
+            using var bar3 = new SKPaint { Color = new SKColor(239, 68, 68), Style = SKPaintStyle.Fill };
+            canvas.DrawRect(new SKRect(110, 320, 170, 460), bar1);
+            canvas.DrawRect(new SKRect(200, 290, 260, 460), bar2);
+            canvas.DrawRect(new SKRect(290, 350, 360, 460), bar3);
+        }
+
+        var png = ImageMetricsHelper.EncodePng(bmp);
+
+        // Dense article OCR lines above and below the chart
+        var ocr = new OcrResult(
+            [
+                new OcrLine("Quarterly Performance Report", new PixelRect(60, 30, 480, 34), 0.97f),
+                new OcrLine("Paragraph one contains detailed analysis of the global desktop translation workflow across Windows devices.", new PixelRect(60, 90, 760, 20), 0.95f),
+                new OcrLine("It measures OCR throughput, layout grouping stability, and streaming audio latency under realistic workloads.", new PixelRect(60, 116, 760, 20), 0.95f),
+                new OcrLine("Paragraph two explains why long-form technical articles benefit from a dedicated bilingual reading mode.", new PixelRect(60, 520, 760, 20), 0.95f),
+                new OcrLine("Users can compare source sentences and translated paragraphs side by side while preserving figures inline.", new PixelRect(60, 546, 760, 20), 0.95f),
+                new OcrLine("Paragraph three verifies that caching eliminates duplicate API calls when scrolling back to previous sections.", new PixelRect(60, 600, 760, 20), 0.95f),
+                new OcrLine("Paragraph four confirms that playback controls highlight each active block during continuous reading.", new PixelRect(60, 660, 760, 20), 0.95f)
+            ],
+            OcrEngineKind.RapidOcrOnnx,
+            TimeSpan.FromMilliseconds(25));
+
+        var analyzer = new SkiaLayoutAnalyzer();
+        var doc = analyzer.Analyze(png, 900, 800, ocr);
+
+        Assert.True(doc.RecommendBilingualReader);
+
+        var imgBlocks = doc.Blocks.Where(b => b.Kind == DocumentBlockKind.ImageRegion).ToList();
+        Assert.NotEmpty(imgBlocks);
+        Assert.All(imgBlocks, ib =>
+        {
+            Assert.False(ib.IsTranslatable);
+            Assert.NotNull(ib.CroppedImagePng);
+            Assert.NotEmpty(ib.CroppedImagePng!);
+            using var cropped = SKBitmap.Decode(ib.CroppedImagePng);
+            Assert.NotNull(cropped);
+            Assert.True(cropped!.Width >= 80 && cropped.Height >= 60);
+        });
+    }
+
+    [Fact]
+    public void SkiaLayoutAnalyzer_HandlesEmptyOcrGracefully()
+    {
+        var png = CreateSolidPng(320, 240, SKColors.White);
+        var analyzer = new SkiaLayoutAnalyzer();
+        var doc = analyzer.Analyze(png, 320, 240, new OcrResult([], OcrEngineKind.RapidOcrOnnx, TimeSpan.Zero));
+
+        Assert.Equal(320, doc.ImageWidth);
+        Assert.Equal(240, doc.ImageHeight);
+        Assert.Empty(doc.Blocks);
+        Assert.False(doc.IsDarkTheme);
+        Assert.False(doc.RecommendBilingualReader);
+    }
+
+    private static byte[] CreateSolidPng(int width, int height, SKColor bg)
+    {
+        using var bmp = new SKBitmap(width, height);
+        using var canvas = new SKCanvas(bmp);
+        canvas.Clear(bg);
+        return ImageMetricsHelper.EncodePng(bmp);
+    }
+
+    private static byte[] CreateSyntheticTextPng(int width, int height, SKColor bg, SKColor fg, string text, float fontSize)
+    {
+        using var bmp = new SKBitmap(width, height);
+        using var canvas = new SKCanvas(bmp);
+        canvas.Clear(bg);
+
+        using var typeface = SKTypeface.FromFamilyName("Arial", SKFontStyle.Bold) ?? SKTypeface.Default;
+        using var font = new SKFont(typeface, fontSize);
+        using var paint = new SKPaint
+        {
+            Color = fg,
+            IsAntialias = true
+        };
+
+        canvas.DrawText(text, 40, height / 2f + fontSize / 3f, SKTextAlign.Left, font, paint);
+        return ImageMetricsHelper.EncodePng(bmp);
+    }
+
+    private sealed class FakeOcrEngine : IOcrEngine
+    {
+        private readonly string _text;
+        private readonly bool _throwOnRecognize;
+
+        public FakeOcrEngine(OcrEngineKind kind, bool available, string text = "ok", bool throwOnRecognize = false)
+        {
+            Kind = kind;
+            IsAvailable = available;
+            StatusDetail = available ? "ready" : "missing";
+            _text = text;
+            _throwOnRecognize = throwOnRecognize;
+        }
+
+        public OcrEngineKind Kind { get; }
+        public bool IsAvailable { get; }
+        public string StatusDetail { get; }
+
+        public Task<OcrResult> RecognizeAsync(byte[] pngBytes, CancellationToken ct = default)
+        {
+            if (_throwOnRecognize)
+            {
+                throw new InvalidOperationException("Simulated OCR runtime failure");
+            }
+
+            return Task.FromResult(new OcrResult(
+                [new OcrLine(_text, new PixelRect(10, 10, 100, 20), 0.95f)],
+                Kind,
+                TimeSpan.FromMilliseconds(5)));
+        }
+    }
+}

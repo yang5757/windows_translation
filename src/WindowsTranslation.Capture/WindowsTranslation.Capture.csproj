@@ -10,7 +10,14 @@
     <ProjectReference Include="..\WindowsTranslation.Core\WindowsTranslation.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="RapidOcrNet" Version="1.*" />
+    <PackageReference Include="RapidOcrNet" Version="1.*" GeneratePathProperty="true" />
     <PackageReference Include="SkiaSharp" Version="3.*" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(PkgRapidOcrNet)' != ''">
+    <Content Include="$(PkgRapidOcrNet)\models\v5\*.*">
+      <Link>models\v5\%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
   </ItemGroup>
 </Project>
