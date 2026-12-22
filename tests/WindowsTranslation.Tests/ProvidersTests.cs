@@ -1,0 +1,650 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
+using WindowsTranslation.Core.Interfaces;
+using WindowsTranslation.Core.Models;
+using WindowsTranslation.Providers;
+using WindowsTranslation.Providers.Storage;
+using WindowsTranslation.Providers.Translation;
+using WindowsTranslation.Providers.Tts;
+using Xunit;
+
+namespace WindowsTranslation.Tests;
+
+public sealed class ProvidersTests
+{
+    private sealed class StubHttpMessageHandler(
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            handler(request, cancellationToken);
+    }
+
+    private sealed class FakeTtsProvider : ITtsProvider
+    {
+        private readonly Func<TtsRequest, DoubaoTtsSettings, CancellationToken, Task<PcmAudioChunk>> _chunkFactory;
+
+        public ConcurrentQueue<TtsRequest> ReceivedRequests { get; } = new();
+
+        public FakeTtsProvider(Func<TtsRequest, DoubaoTtsSettings, CancellationToken, Task<PcmAudioChunk>> chunkFactory)
+        {
+            _chunkFactory = chunkFactory;
+        }
+
+        public async IAsyncEnumerable<PcmAudioChunk> StreamSynthesizeAsync(
+            TtsRequest request,
+            DoubaoTtsSettings settings,
+            [EnumeratorCancellation] CancellationToken ct = default)
+        {
+            ReceivedRequests.Enqueue(request);
+            yield return await _chunkFactory(request, settings, ct).ConfigureAwait(false);
+        }
+
+        public Task<ProviderTestResult> TestConnectionAsync(DoubaoTtsSettings settings, CancellationToken ct = default) =>
+            Task.FromResult(new ProviderTestResult(true, "OK", TimeSpan.FromMilliseconds(1)));
+
+        public IReadOnlyList<TtsVoicePreset> GetPresets() => [];
+    }
+
+    private sealed class MockAudioSink : ITtsAudioSink
+    {
+        private readonly bool _blockDrain;
+        private readonly bool _throwOnConfigure;
+        private TaskCompletionSource _drainGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int ConfigureCount { get; private set; }
+        public int StartCount { get; private set; }
+        public int PauseCount { get; private set; }
+        public int ResumeCount { get; private set; }
+        public int StopCount { get; private set; }
+        public int TotalBytesWritten { get; private set; }
+        public int BufferedBytes => 0;
+
+        public MockAudioSink(bool blockDrain = false, bool throwOnConfigure = false)
+        {
+            _blockDrain = blockDrain;
+            _throwOnConfigure = throwOnConfigure;
+        }
+
+        public void Configure(int sampleRate, int channels = 1, int bitsPerSample = 16)
+        {
+            if (_throwOnConfigure)
+            {
+                throw new InvalidOperationException("No audio output device found");
+            }
+
+            ConfigureCount++;
+            _drainGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        public void WritePcm(byte[] buffer, int offset, int count, CancellationToken ct = default)
+        {
+            TotalBytesWritten += count;
+        }
+
+        public void Start() => StartCount++;
+        public void Pause() => PauseCount++;
+        public void Resume() => ResumeCount++;
+
+        public void Stop()
+        {
+            StopCount++;
+            _drainGate.TrySetCanceled();
+        }
+
+        public async Task WaitForDrainAsync(CancellationToken ct)
+        {
+            if (!_blockDrain)
+            {
+                return;
+            }
+
+            using var reg = ct.Register(() => _drainGate.TrySetCanceled(ct));
+            await _drainGate.Task;
+        }
+
+        public void ReleaseDrain() => _drainGate.TrySetResult();
+
+        public void Dispose()
+        {
+            _drainGate.TrySetCanceled();
+        }
+    }
+
+    private static string CreateTempFilePath(string fileName)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "WindowsTranslationTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        return Path.Combine(dir, fileName);
+    }
+
+    private static void CleanupTempFile(string filePath)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(filePath);
+            if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+        catch
+        {
+            // Ignore temp cleanup errors.
+        }
+    }
+
+    [Fact]
+    public void DpapiSettingsStore_EncryptsSecretsOnDiskAndRoundTripsPlaintext()
+    {
+        var path = CreateTempFilePath("settings.json");
+        try
+        {
+            var store = new DpapiSettingsStore(path);
+            var settings = new AppSettings
+            {
+                DeepSeek = new DeepSeekSettings
+                {
+                    BaseUrl = "https://api.deepseek.com/",
+                    ApiKey = "sk-deepseek-secret-999",
+                    Model = "deepseek-chat",
+                    TargetLanguage = "简体中文"
+                },
+                DoubaoTts = new DoubaoTtsSettings
+                {
+                    AuthMode = DoubaoAuthMode.AppIdAccessKeyV3,
+                    ApiKey = "doubao-apikey-secret-111",
+                    AppId = "app-id-12345",
+                    AccessKey = "doubao-accesskey-secret-222",
+                    ResourceId = "seed-tts-2.0",
+                    Speaker = "zh_female_vv_uranus_bigtts"
+                }
+            };
+
+            store.Save(settings);
+
+            Assert.Equal("sk-deepseek-secret-999", settings.DeepSeek.ApiKey);
+            Assert.Equal("doubao-apikey-secret-111", settings.DoubaoTts.ApiKey);
+            Assert.Equal("doubao-accesskey-secret-222", settings.DoubaoTts.AccessKey);
+
+            var rawJson = File.ReadAllText(path, Encoding.UTF8);
+            Assert.DoesNotContain("sk-deepseek-secret-999", rawJson);
+            Assert.DoesNotContain("doubao-apikey-secret-111", rawJson);
+            Assert.DoesNotContain("doubao-accesskey-secret-222", rawJson);
+            Assert.Contains("dpapi:", rawJson);
+
+            var loaded = store.Load();
+            Assert.Equal("sk-deepseek-secret-999", loaded.DeepSeek.ApiKey);
+            Assert.Equal("doubao-apikey-secret-111", loaded.DoubaoTts.ApiKey);
+            Assert.Equal("doubao-accesskey-secret-222", loaded.DoubaoTts.AccessKey);
+            Assert.Equal("app-id-12345", loaded.DoubaoTts.AppId);
+            Assert.Equal(DoubaoAuthMode.AppIdAccessKeyV3, loaded.DoubaoTts.AuthMode);
+            Assert.Equal("https://api.deepseek.com", loaded.DeepSeek.BaseUrl);
+        }
+        finally
+        {
+            CleanupTempFile(path);
+        }
+    }
+
+    [Fact]
+    public void DpapiSettingsStore_CorruptJsonAndCorruptCiphertext_FallbackSafely()
+    {
+        var path = CreateTempFilePath("corrupt-settings.json");
+        try
+        {
+            File.WriteAllText(path, "{ not valid json !!!", Encoding.UTF8);
+            var store = new DpapiSettingsStore(path);
+
+            var fallback = store.Load();
+            Assert.NotNull(fallback);
+            Assert.Equal("https://api.deepseek.com", fallback.DeepSeek.BaseUrl);
+            Assert.Equal("seed-tts-2.0", fallback.DoubaoTts.ResourceId);
+            Assert.Equal(string.Empty, fallback.DeepSeek.ApiKey);
+
+            File.WriteAllText(
+                path,
+                """{"DeepSeek":{"ApiKey":"dpapi:!!!invalid-base64!!!"},"DoubaoTts":{"ApiKey":"dpapi:AAECAw=="}}""",
+                Encoding.UTF8);
+
+            var partial = store.Load();
+            Assert.Equal(string.Empty, partial.DeepSeek.ApiKey);
+            Assert.Equal(string.Empty, partial.DoubaoTts.ApiKey);
+        }
+        finally
+        {
+            CleanupTempFile(path);
+        }
+    }
+
+    [Fact]
+    public void FileBackedTranslationCache_LruEvictionAndPersistenceReload()
+    {
+        var path = CreateTempFilePath("translation-cache.json");
+        try
+        {
+            using (var cache = new FileBackedTranslationCache(path, maxCapacity: 2, debounceDelay: TimeSpan.FromSeconds(5)))
+            {
+                cache.Set("k1", "v1");
+                cache.Set("k2", "v2");
+                Assert.Equal(2, cache.Count);
+
+                Assert.True(cache.TryGet("k1", out var val1));
+                Assert.Equal("v1", val1);
+
+                cache.Set("k3", "v3");
+                Assert.Equal(2, cache.Count);
+                Assert.False(cache.TryGet("k2", out _));
+                Assert.True(cache.TryGet("k1", out _));
+                Assert.True(cache.TryGet("k3", out _));
+
+                cache.Flush();
+            }
+
+            using var reloaded = new FileBackedTranslationCache(path, maxCapacity: 2);
+            Assert.Equal(2, reloaded.Count);
+            Assert.True(reloaded.TryGet("k1", out var r1));
+            Assert.Equal("v1", r1);
+            Assert.True(reloaded.TryGet("k3", out var r3));
+            Assert.Equal("v3", r3);
+            Assert.False(reloaded.TryGet("k2", out _));
+        }
+        finally
+        {
+            CleanupTempFile(path);
+        }
+    }
+
+    [Fact]
+    public async Task DeepSeekTranslationProvider_NormalizesUrl_SendsAuth_StripsFences_AlignsBatch()
+    {
+        Assert.Equal("https://api.deepseek.com/v1/chat/completions", DeepSeekTranslationProvider.NormalizeEndpoint("https://api.deepseek.com"));
+        Assert.Equal("https://api.deepseek.com/v1/chat/completions", DeepSeekTranslationProvider.NormalizeEndpoint("https://api.deepseek.com/"));
+        Assert.Equal("https://proxy.example.com/v1/chat/completions", DeepSeekTranslationProvider.NormalizeEndpoint("https://proxy.example.com/v1"));
+        Assert.Equal("https://proxy.example.com/v1/chat/completions", DeepSeekTranslationProvider.NormalizeEndpoint("https://proxy.example.com/v1/"));
+
+        Uri? capturedUri = null;
+        string? capturedAuth = null;
+        string? capturedBody = null;
+
+        var handler = new StubHttpMessageHandler(async (req, ct) =>
+        {
+            capturedUri = req.RequestUri;
+            capturedAuth = req.Headers.Authorization?.ToString();
+            capturedBody = await req.Content!.ReadAsStringAsync(ct);
+
+            var assistantContent = """
+                ```json
+                {
+                  "translations": [
+                    { "id": "b-2", "text": "使用人工智能赚钱。" },
+                    { "id": "b-1", "text": "文件" }
+                  ]
+                }
+                ```
+                """;
+
+            var responsePayload = JsonSerializer.Serialize(new
+            {
+                choices = new[]
+                {
+                    new { message = new { content = assistantContent } }
+                }
+            });
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(responsePayload, Encoding.UTF8, "application/json")
+            };
+        });
+
+        using var httpClient = new HttpClient(handler);
+        var provider = new DeepSeekTranslationProvider(httpClient, retryBaseDelay: TimeSpan.Zero);
+
+        var settings = new DeepSeekSettings
+        {
+            BaseUrl = "https://proxy.example.com/v1",
+            ApiKey = "sk-test-key",
+            Model = "deepseek-chat",
+            TargetLanguage = "简体中文",
+            CustomPrompt = "保留英文专有名词"
+        };
+
+        var items = new[]
+        {
+            new TranslationBatchItem("b-1", "File", DocumentBlockKind.UiLabel),
+            new TranslationBatchItem("b-2", "Earn money with AI.", DocumentBlockKind.Paragraph)
+        };
+
+        var result = await provider.TranslateBatchAsync(items, settings);
+
+        Assert.Equal("https://proxy.example.com/v1/chat/completions", capturedUri?.ToString());
+        Assert.Equal("Bearer sk-test-key", capturedAuth);
+        Assert.NotNull(capturedBody);
+        Assert.Contains("保留英文专有名词", capturedBody);
+        Assert.Contains("json_object", capturedBody);
+
+        Assert.Null(result.Warning);
+        Assert.Equal("文件", result.Translations["b-1"]);
+        Assert.Equal("使用人工智能赚钱。", result.Translations["b-2"]);
+    }
+
+    [Fact]
+    public async Task DeepSeekTranslationProvider_RetriesOn429_AndReports401InChinese()
+    {
+        var attempts = 0;
+        var retryHandler = new StubHttpMessageHandler((_, _) =>
+        {
+            attempts++;
+            if (attempts <= 2)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+                {
+                    Content = new StringContent("""{"error":{"message":"rate limited"}}""", Encoding.UTF8, "application/json")
+                });
+            }
+
+            var okJson = JsonSerializer.Serialize(new
+            {
+                choices = new[]
+                {
+                    new { message = new { content = """{"translations":[{"id":"b-1","text":"你好"}]}""" } }
+                }
+            });
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(okJson, Encoding.UTF8, "application/json")
+            });
+        });
+
+        using var retryClient = new HttpClient(retryHandler);
+        var retryProvider = new DeepSeekTranslationProvider(retryClient, retryBaseDelay: TimeSpan.Zero);
+        var settings = new DeepSeekSettings { ApiKey = "sk-valid" };
+
+        var okResult = await retryProvider.TranslateBatchAsync(
+            [new TranslationBatchItem("b-1", "Hello", DocumentBlockKind.UiLabel)],
+            settings);
+
+        Assert.Equal(3, attempts);
+        Assert.Equal("你好", okResult.Translations["b-1"]);
+
+        var authAttempts = 0;
+        var authHandler = new StubHttpMessageHandler((_, _) =>
+        {
+            authAttempts++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)
+            {
+                Content = new StringContent("""{"error":{"message":"Authentication Fails"}}""", Encoding.UTF8, "application/json")
+            });
+        });
+
+        using var authClient = new HttpClient(authHandler);
+        var authProvider = new DeepSeekTranslationProvider(authClient, retryBaseDelay: TimeSpan.Zero);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            authProvider.TranslateBatchAsync(
+                [new TranslationBatchItem("b-1", "Hello", DocumentBlockKind.UiLabel)],
+                settings));
+
+        Assert.Equal(1, authAttempts);
+        Assert.Contains("401", ex.Message);
+
+        var testResult = await authProvider.TestConnectionAsync(settings);
+        Assert.False(testResult.Success);
+        Assert.Contains("401", testResult.Message);
+    }
+
+    [Fact]
+    public async Task DoubaoTtsV3Provider_AuthModes_BodyShape_NdjsonStreamingAndErrorHandling()
+    {
+        var capturedRequests = new List<(Dictionary<string, string> Headers, string Body)>();
+        var chunk1 = new byte[] { 1, 2, 3, 4 };
+        var chunk2 = new byte[] { 5, 6, 7, 8 };
+
+        var handler = new StubHttpMessageHandler(async (req, ct) =>
+        {
+            var headers = req.Headers.ToDictionary(h => h.Key, h => string.Join(",", h.Value), StringComparer.OrdinalIgnoreCase);
+            var body = await req.Content!.ReadAsStringAsync(ct);
+            capturedRequests.Add((headers, body));
+
+            if (body.Contains("TRIGGER_ERROR", StringComparison.Ordinal))
+            {
+                var errStream = """{"code":3001,"message":"invalid speaker"}""" + "\n";
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(errStream, Encoding.UTF8, "application/json")
+                };
+            }
+
+            var ndjson = new StringBuilder();
+            ndjson.AppendLine($$"""{"code":0,"message":"","data":"{{Convert.ToBase64String(chunk1)}}"}""");
+            ndjson.AppendLine($$"""data: {"code":0,"message":"","data":"{{Convert.ToBase64String(chunk2)}}"}""");
+            ndjson.AppendLine("""{"code":20000000,"message":"ok"}""");
+            ndjson.AppendLine($$"""{"code":0,"message":"","data":"{{Convert.ToBase64String(new byte[] { 9, 9 })}}"}""");
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(ndjson.ToString(), Encoding.UTF8, "text/event-stream")
+            };
+        });
+
+        using var httpClient = new HttpClient(handler);
+        var provider = new DoubaoTtsV3Provider(httpClient);
+
+        var presets = provider.GetPresets();
+        Assert.Contains(presets, p => p.SpeakerId == "zh_female_vv_uranus_bigtts");
+        Assert.Contains(presets, p => p.SpeakerId == "zh_female_cancan_mars_bigtts");
+
+        var apiKeySettings = new DoubaoTtsSettings
+        {
+            AuthMode = DoubaoAuthMode.ApiKeyV3,
+            ApiKey = "doubao-v3-api-key",
+            ResourceId = "seed-tts-2.0",
+            Speaker = "zh_female_vv_uranus_bigtts",
+            SampleRate = 24000
+        };
+
+        var received = new List<PcmAudioChunk>();
+        await foreach (var c in provider.StreamSynthesizeAsync(new TtsRequest("你好世界", "zh_female_vv_uranus_bigtts", 24000, 10, -5), apiKeySettings))
+        {
+            received.Add(c);
+        }
+
+        Assert.Equal(2, received.Count);
+        Assert.Equal(chunk1, received[0].Data);
+        Assert.Equal(chunk2, received[1].Data);
+        Assert.Equal(24000, received[0].SampleRate);
+        Assert.Equal(1, received[0].Channels);
+        Assert.Equal(16, received[0].BitsPerSample);
+
+        var (headers1, body1) = capturedRequests[0];
+        Assert.Equal("seed-tts-2.0", headers1["X-Api-Resource-Id"]);
+        Assert.True(Guid.TryParse(headers1["X-Api-Request-Id"], out _));
+        Assert.Equal("doubao-v3-api-key", headers1["X-Api-Key"]);
+        Assert.False(headers1.ContainsKey("X-Api-App-Id"));
+        Assert.False(headers1.ContainsKey("X-Api-Access-Key"));
+
+        using (var doc = JsonDocument.Parse(body1))
+        {
+            Assert.Equal("windows-translation", doc.RootElement.GetProperty("user").GetProperty("uid").GetString());
+            var reqParams = doc.RootElement.GetProperty("req_params");
+            Assert.Equal("你好世界", reqParams.GetProperty("text").GetString());
+            Assert.Equal("zh_female_vv_uranus_bigtts", reqParams.GetProperty("speaker").GetString());
+            var audioParams = reqParams.GetProperty("audio_params");
+            Assert.Equal("pcm", audioParams.GetProperty("format").GetString());
+            Assert.Equal(24000, audioParams.GetProperty("sample_rate").GetInt32());
+            Assert.Equal(10, audioParams.GetProperty("speech_rate").GetInt32());
+            Assert.Equal(-5, audioParams.GetProperty("loudness_rate").GetInt32());
+        }
+
+        var appIdSettings = new DoubaoTtsSettings
+        {
+            AuthMode = DoubaoAuthMode.AppIdAccessKeyV3,
+            AppId = "my-app-id",
+            AccessKey = "my-access-key",
+            ResourceId = "seed-tts-1.0",
+            Speaker = "zh_female_cancan_mars_bigtts"
+        };
+
+        var testConn = await provider.TestConnectionAsync(appIdSettings);
+        Assert.True(testConn.Success);
+
+        var (headers2, _) = capturedRequests[1];
+        Assert.Equal("seed-tts-1.0", headers2["X-Api-Resource-Id"]);
+        Assert.Equal("my-app-id", headers2["X-Api-App-Id"]);
+        Assert.Equal("my-access-key", headers2["X-Api-Access-Key"]);
+        Assert.False(headers2.ContainsKey("X-Api-Key"));
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await foreach (var _ in provider.StreamSynthesizeAsync(new TtsRequest("TRIGGER_ERROR", "bad_speaker"), apiKeySettings))
+            {
+            }
+        });
+        Assert.Contains("3001", ex.Message);
+        Assert.Contains("invalid speaker", ex.Message);
+    }
+
+    [Fact]
+    public async Task NAudioTtsPlaybackController_QueueStateTransitions_NextPreviousStopAndBilingual()
+    {
+        var sink = new MockAudioSink(blockDrain: true);
+        var fakeTts = new FakeTtsProvider(static async (req, _, ct) =>
+        {
+            await Task.Yield();
+            ct.ThrowIfCancellationRequested();
+            return new PcmAudioChunk([1, 2, 3, 4], req.SampleRate, 1, 16);
+        });
+
+        using var controller = new NAudioTtsPlaybackController(fakeTts, sink);
+
+        var history = new ConcurrentQueue<TtsPlaybackSnapshot>();
+        var playingBlock0 = new TaskCompletionSource<TtsPlaybackSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var playingBlock1 = new TaskCompletionSource<TtsPlaybackSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var returnedToBlock0 = new TaskCompletionSource<TtsPlaybackSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reachedBlock1Once = false;
+
+        controller.StateChanged += (_, snap) =>
+        {
+            history.Enqueue(snap);
+            if (snap.Status == TtsPlaybackStatus.Playing && snap.ActiveBlockId == "b-1" && !reachedBlock1Once)
+            {
+                playingBlock0.TrySetResult(snap);
+            }
+            else if (snap.Status == TtsPlaybackStatus.Playing && snap.ActiveBlockId == "b-2")
+            {
+                reachedBlock1Once = true;
+                playingBlock1.TrySetResult(snap);
+            }
+            else if (snap.Status == TtsPlaybackStatus.Playing && snap.ActiveBlockId == "b-1" && reachedBlock1Once)
+            {
+                returnedToBlock0.TrySetResult(snap);
+            }
+        };
+
+        var capture = new CaptureResult(true, [1], 100, 100, new PixelRect(0, 0, 100, 100), DpiScale.Identity, 1, "Win", 1);
+        var imgBlock = new DocumentBlock("img-0", DocumentBlockKind.ImageRegion, new PixelRect(0, 0, 10, 10), "", [1], ColorRgb.Black, ColorRgb.White, 0, false, 0);
+        var block1 = new DocumentBlock("b-1", DocumentBlockKind.Heading, new PixelRect(0, 10, 100, 20), "Hello", null, ColorRgb.Black, ColorRgb.White, 20, true, 1);
+        var block2 = new DocumentBlock("b-2", DocumentBlockKind.Paragraph, new PixelRect(0, 40, 100, 20), "World", null, ColorRgb.Black, ColorRgb.White, 14, false, 2);
+
+        var doc = new TranslatedDocument(
+            capture,
+            new LayoutDocument([imgBlock, block1, block2], 100, 100, ColorRgb.Black, ColorRgb.White, true, false),
+            [
+                new TranslatedBlock(imgBlock, "", false),
+                new TranslatedBlock(block1, "你好", false),
+                new TranslatedBlock(block2, "世界", false)
+            ],
+            "简体中文",
+            DateTimeOffset.UtcNow,
+            0,
+            1);
+
+        var settings = new DoubaoTtsSettings { SpeechRate = 20 };
+
+        var playTask = controller.PlayDocumentAsync(doc, 0, TtsTargetContent.Bilingual, settings);
+
+        var snap0 = await playingBlock0.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, snap0.ActiveIndex);
+        Assert.Equal(2, snap0.TotalBlocks);
+        Assert.Equal(1.2, snap0.SpeedMultiplier);
+
+        controller.Pause();
+        Assert.Equal(TtsPlaybackStatus.Paused, controller.Current.Status);
+        Assert.Equal(1, sink.PauseCount);
+
+        controller.Resume();
+        Assert.Equal(TtsPlaybackStatus.Playing, controller.Current.Status);
+        Assert.Equal(1, sink.ResumeCount);
+
+        var nextTask = controller.NextAsync();
+        var snap1 = await playingBlock1.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("b-2", snap1.ActiveBlockId);
+        Assert.Equal(1, snap1.ActiveIndex);
+
+        var prevTask = controller.PreviousAsync();
+        var snapBack = await returnedToBlock0.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("b-1", snapBack.ActiveBlockId);
+        Assert.Equal(0, snapBack.ActiveIndex);
+
+        controller.Stop();
+        Assert.Equal(TtsPlaybackStatus.Idle, controller.Current.Status);
+        Assert.Null(controller.Current.ActiveBlockId);
+
+        await Task.WhenAll(playTask, nextTask, prevTask).WaitAsync(TimeSpan.FromSeconds(5));
+
+        var snapshots = history.ToArray();
+        Assert.Contains(snapshots, s => s.Status == TtsPlaybackStatus.Synthesizing && s.ActiveBlockId == "b-1");
+        Assert.Contains(snapshots, s => s.Status == TtsPlaybackStatus.Playing && s.ActiveBlockId == "b-1");
+        Assert.Contains(snapshots, s => s.Status == TtsPlaybackStatus.Playing && s.ActiveBlockId == "b-2");
+
+        Assert.Contains(fakeTts.ReceivedRequests, r => r.Text == "Hello\n你好");
+        Assert.Contains(fakeTts.ReceivedRequests, r => r.Text == "World\n世界");
+    }
+
+    [Fact]
+    public async Task NAudioTtsPlaybackController_AudioDeviceError_TransitionsToErrorWithoutCrashing()
+    {
+        var failingSink = new MockAudioSink(blockDrain: false, throwOnConfigure: true);
+        var fakeTts = new FakeTtsProvider(static async (req, _, _) =>
+        {
+            await Task.Yield();
+            return new PcmAudioChunk([1, 2], req.SampleRate, 1, 16);
+        });
+
+        using var controller = new NAudioTtsPlaybackController(fakeTts, failingSink);
+        var block = new TranslatedBlock(
+            new DocumentBlock("b-1", DocumentBlockKind.Paragraph, new PixelRect(0, 0, 50, 20), "Hi", null, ColorRgb.Black, ColorRgb.White, 14, false, 0),
+            "你好",
+            false);
+
+        await controller.SpeakSingleBlockAsync(block, TtsTargetContent.TranslatedText, new DoubaoTtsSettings());
+
+        Assert.Equal(TtsPlaybackStatus.Error, controller.Current.Status);
+        Assert.Contains("No audio output device found", controller.Current.ErrorMessage);
+    }
+
+    [Fact]
+    public void ProvidersModule_CreateDefault_WiresAllServices()
+    {
+        var services = ProvidersModule.CreateDefault();
+        try
+        {
+            Assert.IsType<DpapiSettingsStore>(services.SettingsStore);
+            Assert.IsType<FileBackedTranslationCache>(services.TranslationCache);
+            Assert.IsType<DeepSeekTranslationProvider>(services.TranslationProvider);
+            Assert.IsType<DoubaoTtsV3Provider>(services.TtsProvider);
+            Assert.IsType<NAudioTtsPlaybackController>(services.TtsPlaybackController);
+        }
+        finally
+        {
+            services.TtsPlaybackController.Dispose();
+            (services.TranslationCache as IDisposable)?.Dispose();
+        }
+    }
+}
+
+
