@@ -36,3 +36,12 @@
 - **触发条件**：用户已在桌面启动 `bin/Release/.../WindowsTranslation.App.exe` 时直接执行 `dotnet build -c Release`。
 - **曾经的误判**：以为构建命令只是慢，实际 MSBuild 会因 exe 文件锁重试等待直至超时；若只重编 Debug，用户重开旧 Release 路径仍会跑老代码。
 - **已验证做法**：构建前先检查 `Get-Process WindowsTranslation.App`，有占用时明确告知用户退出后再覆盖 Release，或显式区分 Debug/Release 更新状态。
+
+## 7. 小图放大后可能拆散深色段落
+- 同一份九行英文 WPF 样本在 879px 宽时曾返回 66 个片段，880px 时则返回 9 行。单行浅色截图测试没有暴露问题。
+- 保留小图放大。识别结果存在大量短片段时按原尺寸重试，在保留足够文字且片段显著减少时选用重试结果。修复后深浅背景各五种宽度都准确识别九行。
+- 回归入口为 `RapidOcr_DarkParagraphStaysReadableAcrossUpscaleThreshold`。换模型或调整检测尺寸时同时核对原始文本、片段数及阅读顺序。
+
+## 8. 取消后仍可能收到 WPF 排队的进度回调
+- 快速停止后两个翻译按钮可能再次被禁用。OCR 期间取消也曾由缓存路径报告完成。
+- `AppCoordinator` 先撤销当前任务的更新权限，再请求取消。回调和清理均检查任务身份。回归时在捕获和识别阶段分别停止，等原任务返回后检查按钮及文案，再发起下一次翻译。

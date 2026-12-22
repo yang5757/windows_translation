@@ -1,0 +1,4 @@
+timestamp	task	phase	decision	reason	evidence	result
+2026-12-22T10:35:16.290621+00:00	p2-ui	baseline	在现有 P0 与 P1 改动上继续界面优化	横向栏超过 1000 DIP，选择器截断 16 项	FloatingBarWindow，前轮 41 项测试	保留原设置和快捷键，新偏好追加默认值
+2026-12-22T10:49:02.401182+00:00	p2-ui	implementation	保留既有快捷键，新增可选预设和界面偏好	避免升级改变旧操作习惯，减少悬浮条占用	AppSettings，FloatingBarWindow，SettingsWindow，WindowPickerWindow，OverlayWindow	收藏按应用保存，最近窗口和阅读位置只保留在内存中
+2026-12-22T10:49:02.464807+00:00	p2-ui	verification	完成桌面交互与回归验证	核实真实窗口、旧配置及取消行为	Debug 和 Release 各 44/44 通过，独立配置 WPF 实测记录见交接	PARTIALLY_VERIFIED，未测真实云端、多屏混合缩放及另存为对话框

@@ -1,0 +1,5 @@
+timestamp	task	phase	decision	reason	evidence	result
+2026-12-22T10:20:07.631881+00:00	ux-fixes	baseline	修复上一轮复现的 16 项问题	避免扩大至新增产品功能	e2a65c8，初始工作区干净	基线深色 879px 识别为 66 片段，880px 为 9 行
+2026-12-22T10:22:20.761373+00:00	ux-fixes	core	分离跳过与缓存，碎片化放大图按原尺寸复识	语言、空结果、缺译和深色窗口均有反例	CorePipelineTests 和 RapidOcr，Debug	新增 9 项先失败，修复后相关 14 项通过
+2026-12-22T10:29:52.238771+00:00	ux-fixes	app	取消后忽略迟到的回调，隐藏时暂停跟随，保存成功后再更新配置	操作结果须与显示一致	Release WPF 独立测试窗口和临时配置，见交接	5 次停止按钮可用，恢复跟随后重新显示状态并读取新内容，配置失败保留输入
+2026-12-22T10:29:52.309899+00:00	ux-fixes	verification	复核回归与双配置产物	覆盖原始故障及相邻路径	dotnet build 和 dotnet test，Debug 及 Release	两个配置均 41/41 通过，零警告、零错误，未调用付费云服务
