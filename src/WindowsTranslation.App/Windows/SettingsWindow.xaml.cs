@@ -268,6 +268,14 @@ public partial class SettingsWindow : Window
             if (!string.IsNullOrWhiteSpace(preset.RecommendedResourceId))
             {
                 TtsResourceIdBox.Text = preset.RecommendedResourceId;
+                var isV3Model = preset.RecommendedResourceId.Contains("3.0", StringComparison.OrdinalIgnoreCase);
+                TtsEndpointBox.Text = isV3Model
+                    ? "https://voice.cn-beijing.volces.com/api/v3/text-to-speech/{voice_id}/streaming"
+                    : "https://openspeech.bytedance.com/api/v3/tts/unidirectional";
+                if (isV3Model)
+                {
+                    SelectComboByTag(TtsAuthModeCombo, DoubaoAuthMode.ApiKeyV3.ToString());
+                }
             }
         }
     }

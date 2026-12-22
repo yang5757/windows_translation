@@ -11,7 +11,10 @@ namespace WindowsTranslation.Providers.Tts;
 
 public sealed class DoubaoTtsV3Provider : ITtsProvider
 {
-    public const string DefaultEndpoint = "https://openspeech.bytedance.com/api/v3/tts/unidirectional";
+    public const string SeedTts3Endpoint = "https://voice.cn-beijing.volces.com/api/v3/text-to-speech/{voice_id}/streaming";
+    public const string LegacyV3Endpoint = "https://openspeech.bytedance.com/api/v3/tts/unidirectional";
+    public const string DefaultEndpoint = SeedTts3Endpoint;
+    public const string DefaultSeedTts3Model = "doubao-seed-tts-3.0";
     private const int StreamEndCode = 20000000;
 
     private static readonly JsonSerializerOptions SerializerOptions = new()
@@ -21,11 +24,16 @@ public sealed class DoubaoTtsV3Provider : ITtsProvider
 
     private static readonly IReadOnlyList<TtsVoicePreset> CuratedPresets =
     [
-        new TtsVoicePreset("zh_female_vv_uranus_bigtts", "Vivi 2.0（中英自然女声）", "zh-CN", "seed-tts-2.0"),
-        new TtsVoicePreset("zh_male_m191_uranus_bigtts", "云舟 2.0（沉稳自然男声）", "zh-CN", "seed-tts-2.0"),
-        new TtsVoicePreset("zh_female_xiaohe_uranus_bigtts", "小何 2.0（温柔女声）", "zh-CN", "seed-tts-2.0"),
-        new TtsVoicePreset("en_female_dacey_uranus_bigtts", "Dacey 2.0（自然英文女声）", "en-US", "seed-tts-2.0"),
-        new TtsVoicePreset("zh_female_cancan_mars_bigtts", "灿灿 1.0（通用女声）", "zh-CN", "seed-tts-1.0")
+        new TtsVoicePreset("multi_female_vv_v3_uranus_bigtts", "Vivi 3.0（多语种自然女声）", "zh-CN", "doubao-seed-tts-3.0"),
+        new TtsVoicePreset("multi_male_m191_v3_uranus_bigtts", "云舟 3.0（沉稳自然男声）", "zh-CN", "doubao-seed-tts-3.0"),
+        new TtsVoicePreset("multi_female_xiaohe_v3_uranus_bigtts", "小何 3.0（温柔自然女声）", "zh-CN", "doubao-seed-tts-3.0"),
+        new TtsVoicePreset("multi_female_tuanzi_v3_uranus_bigtts", "团子 3.0（清新女声）", "zh-CN", "doubao-seed-tts-3.0"),
+        new TtsVoicePreset("multi_female_xiaoxue_v3_uranus_bigtts", "有声阅读 3.0（自然讲述女声）", "zh-CN", "doubao-seed-tts-3.0"),
+        new TtsVoicePreset("zh_female_vv_uranus_bigtts", "Vivi 2.0（旧版 2.0 接口）", "zh-CN", "seed-tts-2.0"),
+        new TtsVoicePreset("zh_male_m191_uranus_bigtts", "云舟 2.0（旧版 2.0 接口）", "zh-CN", "seed-tts-2.0"),
+        new TtsVoicePreset("zh_female_xiaohe_uranus_bigtts", "小何 2.0（旧版 2.0 接口）", "zh-CN", "seed-tts-2.0"),
+        new TtsVoicePreset("en_female_dacey_uranus_bigtts", "Dacey 2.0（旧版英文 2.0）", "en-US", "seed-tts-2.0"),
+        new TtsVoicePreset("zh_female_cancan_mars_bigtts", "灿灿 1.0（旧版 1.0 接口）", "zh-CN", "seed-tts-1.0")
     ];
 
     private readonly HttpClient _httpClient;
@@ -55,16 +63,16 @@ public sealed class DoubaoTtsV3Provider : ITtsProvider
             yield break;
         }
 
-        ValidateCredentials(settings);
-
-        var endpoint = string.IsNullOrWhiteSpace(settings.Endpoint)
-            ? DefaultEndpoint
-            : settings.Endpoint.Trim();
         var resourceId = string.IsNullOrWhiteSpace(settings.ResourceId)
-            ? "seed-tts-2.0"
+            ? DefaultSeedTts3Model
             : settings.ResourceId.Trim();
+        var isSeedTts3 = IsSeedTts3Mode(settings.Endpoint, resourceId);
+
+        ValidateCredentials(settings, isSeedTts3);
+
+        var defaultSpeaker = isSeedTts3 ? "multi_female_vv_v3_uranus_bigtts" : "zh_female_vv_uranus_bigtts";
         var speaker = string.IsNullOrWhiteSpace(request.Speaker)
-            ? (string.IsNullOrWhiteSpace(settings.Speaker) ? "zh_female_vv_uranus_bigtts" : settings.Speaker.Trim())
+            ? (string.IsNullOrWhiteSpace(settings.Speaker) ? defaultSpeaker : settings.Speaker.Trim())
             : request.Speaker.Trim();
         var sampleRate = request.SampleRate > 0
             ? request.SampleRate
@@ -72,38 +80,71 @@ public sealed class DoubaoTtsV3Provider : ITtsProvider
         var speechRate = Math.Clamp(request.SpeechRate, -50, 100);
         var loudnessRate = Math.Clamp(request.LoudnessRate, -50, 100);
 
-        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, endpoint);
-        httpRequest.Headers.TryAddWithoutValidation("X-Api-Resource-Id", resourceId);
-        httpRequest.Headers.TryAddWithoutValidation("X-Api-Request-Id", Guid.NewGuid().ToString());
+        var targetUrl = ResolveRequestUrl(settings.Endpoint, speaker, isSeedTts3);
+        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, targetUrl);
 
-        if (settings.AuthMode == DoubaoAuthMode.ApiKeyV3)
+        string jsonBody;
+        if (isSeedTts3)
         {
             httpRequest.Headers.TryAddWithoutValidation("X-Api-Key", settings.ApiKey.Trim());
+            var modelId = string.Equals(resourceId, "seed-tts-3.0", StringComparison.OrdinalIgnoreCase)
+                ? DefaultSeedTts3Model
+                : resourceId;
+            var speed = Math.Round(Math.Clamp(1.0 + speechRate / 100.0, 0.5, 2.0), 2);
+            var volume = Math.Round(Math.Clamp(1.0 + loudnessRate / 100.0, 0.5, 2.0), 2);
+
+            var payload3 = new
+            {
+                text = request.Text,
+                model_id = modelId,
+                output_format = new
+                {
+                    format = "pcm",
+                    sample_rate = sampleRate
+                },
+                voice_settings = new
+                {
+                    speed,
+                    volume
+                },
+                enable_subtitle = false
+            };
+            jsonBody = JsonSerializer.Serialize(payload3, SerializerOptions);
         }
         else
         {
-            httpRequest.Headers.TryAddWithoutValidation("X-Api-App-Id", settings.AppId.Trim());
-            httpRequest.Headers.TryAddWithoutValidation("X-Api-Access-Key", settings.AccessKey.Trim());
+            httpRequest.Headers.TryAddWithoutValidation("X-Api-Resource-Id", resourceId);
+            httpRequest.Headers.TryAddWithoutValidation("X-Api-Request-Id", Guid.NewGuid().ToString());
+
+            if (settings.AuthMode == DoubaoAuthMode.ApiKeyV3)
+            {
+                httpRequest.Headers.TryAddWithoutValidation("X-Api-Key", settings.ApiKey.Trim());
+            }
+            else
+            {
+                httpRequest.Headers.TryAddWithoutValidation("X-Api-App-Id", settings.AppId.Trim());
+                httpRequest.Headers.TryAddWithoutValidation("X-Api-Access-Key", settings.AccessKey.Trim());
+            }
+
+            var payloadLegacy = new
+            {
+                user = new { uid = "windows-translation" },
+                req_params = new
+                {
+                    text = request.Text,
+                    speaker,
+                    audio_params = new
+                    {
+                        format = "pcm",
+                        sample_rate = sampleRate,
+                        speech_rate = speechRate,
+                        loudness_rate = loudnessRate
+                    }
+                }
+            };
+            jsonBody = JsonSerializer.Serialize(payloadLegacy, SerializerOptions);
         }
 
-        var payload = new
-        {
-            user = new { uid = "windows-translation" },
-            req_params = new
-            {
-                text = request.Text,
-                speaker,
-                audio_params = new
-                {
-                    format = "pcm",
-                    sample_rate = sampleRate,
-                    speech_rate = speechRate,
-                    loudness_rate = loudnessRate
-                }
-            }
-        };
-
-        var jsonBody = JsonSerializer.Serialize(payload, SerializerOptions);
         httpRequest.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
 
         using var response = await _httpClient
@@ -157,42 +198,61 @@ public sealed class DoubaoTtsV3Provider : ITtsProvider
             using (var doc = ParseStreamLine(line))
             {
                 var root = doc.RootElement;
-                var code = 0;
-                if (root.TryGetProperty("code", out var codeElem) && codeElem.ValueKind == JsonValueKind.Number)
+                if (isSeedTts3 || root.TryGetProperty("event", out _))
                 {
-                    code = codeElem.GetInt32();
-                }
+                    var evt = root.TryGetProperty("event", out var evtElem) && evtElem.ValueKind == JsonValueKind.String
+                        ? evtElem.GetString()
+                        : null;
 
-                if (code == StreamEndCode)
-                {
-                    reachedEnd = true;
-                }
-                else if (code != 0)
-                {
-                    var message = root.TryGetProperty("message", out var msgElem) && msgElem.ValueKind == JsonValueKind.String
-                        ? msgElem.GetString()
-                        : "未知错误";
-                    throw new InvalidOperationException($"豆包 TTS 合成失败（code={code}）：{message}");
-                }
-                else if (root.TryGetProperty("data", out var dataElem) && dataElem.ValueKind == JsonValueKind.String)
-                {
-                    var base64 = dataElem.GetString();
-                    if (!string.IsNullOrWhiteSpace(base64))
+                    if (string.Equals(evt, "error", StringComparison.OrdinalIgnoreCase))
                     {
-                        byte[] pcmBytes;
-                        try
-                        {
-                            pcmBytes = Convert.FromBase64String(base64);
-                        }
-                        catch (FormatException ex)
-                        {
-                            throw new InvalidOperationException("豆包 TTS 返回的音频 Base64 数据无效。", ex);
-                        }
+                        var errCode = root.TryGetProperty("code", out var cElem) ? cElem.ToString() : "unknown";
+                        var errMsg = root.TryGetProperty("message", out var mElem) && mElem.ValueKind == JsonValueKind.String
+                            ? mElem.GetString()
+                            : (root.TryGetProperty("error", out var eElem) ? eElem.ToString() : "未知错误");
+                        throw new InvalidOperationException($"豆包 TTS 3.0 合成失败（code={errCode}）：{errMsg}");
+                    }
 
-                        if (pcmBytes.Length > 0)
+                    if (string.Equals(evt, "final", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var reason = root.TryGetProperty("reason", out var rElem) && rElem.ValueKind == JsonValueKind.String
+                            ? rElem.GetString()
+                            : null;
+                        var isFinal = root.TryGetProperty("is_final", out var fElem) && fElem.ValueKind == JsonValueKind.True;
+                        if (isFinal || string.Equals(reason, "TTS_STREAM_FINAL_REASON_CLOSED", StringComparison.OrdinalIgnoreCase))
                         {
-                            chunk = new PcmAudioChunk(pcmBytes, sampleRate, 1, 16);
+                            reachedEnd = true;
                         }
+                    }
+                    else if (string.Equals(evt, "audio", StringComparison.OrdinalIgnoreCase)
+                             && root.TryGetProperty("audio", out var audioElem)
+                             && audioElem.ValueKind == JsonValueKind.String)
+                    {
+                        chunk = DecodePcmChunk(audioElem.GetString(), sampleRate);
+                    }
+                }
+                else
+                {
+                    var code = 0;
+                    if (root.TryGetProperty("code", out var codeElem) && codeElem.ValueKind == JsonValueKind.Number)
+                    {
+                        code = codeElem.GetInt32();
+                    }
+
+                    if (code == StreamEndCode)
+                    {
+                        reachedEnd = true;
+                    }
+                    else if (code != 0)
+                    {
+                        var message = root.TryGetProperty("message", out var msgElem) && msgElem.ValueKind == JsonValueKind.String
+                            ? msgElem.GetString()
+                            : "未知错误";
+                        throw new InvalidOperationException($"豆包 TTS 合成失败（code={code}）：{message}");
+                    }
+                    else if (root.TryGetProperty("data", out var dataElem) && dataElem.ValueKind == JsonValueKind.String)
+                    {
+                        chunk = DecodePcmChunk(dataElem.GetString(), sampleRate);
                     }
                 }
             }
@@ -218,7 +278,8 @@ public sealed class DoubaoTtsV3Provider : ITtsProvider
         var sw = Stopwatch.StartNew();
         try
         {
-            ValidateCredentials(settings);
+            var resId = string.IsNullOrWhiteSpace(settings.ResourceId) ? DefaultSeedTts3Model : settings.ResourceId.Trim();
+            ValidateCredentials(settings, IsSeedTts3Mode(settings.Endpoint, resId));
         }
         catch (InvalidOperationException ex)
         {
@@ -274,13 +335,93 @@ public sealed class DoubaoTtsV3Provider : ITtsProvider
         Timeout = TimeSpan.FromMinutes(3)
     };
 
-    private static void ValidateCredentials(DoubaoTtsSettings settings)
+    public static bool IsSeedTts3Mode(string? endpoint, string? resourceId)
     {
-        if (settings.AuthMode == DoubaoAuthMode.ApiKeyV3)
+        var res = resourceId?.Trim() ?? string.Empty;
+        if (res.StartsWith("seed-tts-1.", StringComparison.OrdinalIgnoreCase)
+            || res.StartsWith("seed-tts-2.", StringComparison.OrdinalIgnoreCase)
+            || res.StartsWith("seed-icl-", StringComparison.OrdinalIgnoreCase)
+            || res.StartsWith("volc.", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (res.Contains("3.0", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var ep = endpoint?.Trim() ?? string.Empty;
+        if (ep.Contains("/text-to-speech", StringComparison.OrdinalIgnoreCase)
+            || ep.Contains("voice.cn-beijing.volces.com", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return string.IsNullOrWhiteSpace(ep);
+    }
+
+    internal static string ResolveRequestUrl(string? configuredEndpoint, string speaker, bool isSeedTts3)
+    {
+        var ep = configuredEndpoint?.Trim() ?? string.Empty;
+        if (!isSeedTts3)
+        {
+            if (string.IsNullOrWhiteSpace(ep)
+                || ep.Contains("/text-to-speech", StringComparison.OrdinalIgnoreCase)
+                || ep.Contains("voice.cn-beijing.volces.com", StringComparison.OrdinalIgnoreCase))
+            {
+                return LegacyV3Endpoint;
+            }
+
+            return ep;
+        }
+
+        if (string.IsNullOrWhiteSpace(ep) || ep.Contains("openspeech.bytedance.com/api/v3/tts/unidirectional", StringComparison.OrdinalIgnoreCase))
+        {
+            ep = SeedTts3Endpoint;
+        }
+
+        var escapedVoice = Uri.EscapeDataString(speaker);
+        if (ep.Contains("{voice_id}", StringComparison.OrdinalIgnoreCase))
+        {
+            return ep.Replace("{voice_id}", escapedVoice, StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (ep.Contains("/text-to-speech/", StringComparison.OrdinalIgnoreCase))
+        {
+            return ep;
+        }
+
+        return $"{ep.TrimEnd('/')}/api/v3/text-to-speech/{escapedVoice}/streaming";
+    }
+
+    private static PcmAudioChunk? DecodePcmChunk(string? base64, int sampleRate)
+    {
+        if (string.IsNullOrWhiteSpace(base64))
+        {
+            return null;
+        }
+
+        byte[] pcmBytes;
+        try
+        {
+            pcmBytes = Convert.FromBase64String(base64);
+        }
+        catch (FormatException ex)
+        {
+            throw new InvalidOperationException("豆包 TTS 返回的音频 Base64 数据无效。", ex);
+        }
+
+        return pcmBytes.Length > 0 ? new PcmAudioChunk(pcmBytes, sampleRate, 1, 16) : null;
+    }
+
+    private static void ValidateCredentials(DoubaoTtsSettings settings, bool isSeedTts3)
+    {
+        if (isSeedTts3 || settings.AuthMode == DoubaoAuthMode.ApiKeyV3)
         {
             if (string.IsNullOrWhiteSpace(settings.ApiKey))
             {
-                throw new InvalidOperationException("豆包 TTS API Key 未配置，请先在设置中填写。");
+                throw new InvalidOperationException("豆包 TTS API Key 未配置，请先在设置中填写（语音合成 3.0 仅需填写控制台 API Key）。");
             }
         }
         else

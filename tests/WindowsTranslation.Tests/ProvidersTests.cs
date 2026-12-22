@@ -201,7 +201,7 @@ public sealed class ProvidersTests
             var fallback = store.Load();
             Assert.NotNull(fallback);
             Assert.Equal("https://api.deepseek.com", fallback.DeepSeek.BaseUrl);
-            Assert.Equal("seed-tts-2.0", fallback.DoubaoTts.ResourceId);
+            Assert.Equal("doubao-seed-tts-3.0", fallback.DoubaoTts.ResourceId);
             Assert.Equal(string.Empty, fallback.DeepSeek.ApiKey);
 
             File.WriteAllText(
@@ -395,6 +395,87 @@ public sealed class ProvidersTests
         var testResult = await authProvider.TestConnectionAsync(settings);
         Assert.False(testResult.Success);
         Assert.Contains("401", testResult.Message);
+    }
+
+    [Fact]
+    public async Task DoubaoTtsV3Provider_SeedTts3Protocol_Url_Headers_Body_JsonlAudioAndError()
+    {
+        var captured = new List<(Uri Uri, Dictionary<string, string> Headers, string Body)>();
+        var pcm1 = new byte[] { 10, 20, 30, 40 };
+        var pcm2 = new byte[] { 50, 60, 70, 80 };
+
+        var handler = new StubHttpMessageHandler(async (req, ct) =>
+        {
+            var headers = req.Headers.ToDictionary(h => h.Key, h => string.Join(",", h.Value), StringComparer.OrdinalIgnoreCase);
+            var body = await req.Content!.ReadAsStringAsync(ct);
+            captured.Add((req.RequestUri!, headers, body));
+
+            if (body.Contains("ERR_30", StringComparison.Ordinal))
+            {
+                var err = """{"event":"error","code":4001,"message":"voice not found"}""" + "\n";
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(err, Encoding.UTF8, "text/plain")
+                };
+            }
+
+            var jsonl = new StringBuilder();
+            jsonl.AppendLine("""{"event":"ready"}""");
+            jsonl.AppendLine($$"""{"event":"audio","audio":"{{Convert.ToBase64String(pcm1)}}"}""");
+            jsonl.AppendLine($$"""{"event":"audio","audio":"{{Convert.ToBase64String(pcm2)}}"}""");
+            jsonl.AppendLine("""{"event":"final","reason":"TTS_STREAM_FINAL_REASON_CLOSED","is_final":true}""");
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(jsonl.ToString(), Encoding.UTF8, "text/plain")
+            };
+        });
+
+        using var httpClient = new HttpClient(handler);
+        var provider = new DoubaoTtsV3Provider(httpClient);
+
+        Assert.Contains(provider.GetPresets(), p => p.SpeakerId == "multi_female_vv_v3_uranus_bigtts" && p.RecommendedResourceId == "doubao-seed-tts-3.0");
+
+        var settings = new DoubaoTtsSettings
+        {
+            ApiKey = "seed3-key-xyz",
+            ResourceId = "doubao-seed-tts-3.0",
+            Speaker = "multi_female_vv_v3_uranus_bigtts",
+            SampleRate = 24000,
+            SpeechRate = 20,
+            LoudnessRate = -10
+        };
+
+        var chunks = new List<PcmAudioChunk>();
+        await foreach (var c in provider.StreamSynthesizeAsync(new TtsRequest("测试 3.0 合成", "multi_female_vv_v3_uranus_bigtts", 24000, 20, -10), settings))
+        {
+            chunks.Add(c);
+        }
+
+        Assert.Equal(2, chunks.Count);
+        Assert.Equal(pcm1, chunks[0].Data);
+        Assert.Equal(pcm2, chunks[1].Data);
+
+        Assert.Equal("https://voice.cn-beijing.volces.com/api/v3/text-to-speech/multi_female_vv_v3_uranus_bigtts/streaming", captured[0].Uri.ToString());
+        Assert.Equal("seed3-key-xyz", captured[0].Headers["X-Api-Key"]);
+        Assert.False(captured[0].Headers.ContainsKey("X-Api-Resource-Id"));
+
+        using (var doc = JsonDocument.Parse(captured[0].Body))
+        {
+            Assert.Equal("测试 3.0 合成", doc.RootElement.GetProperty("text").GetString());
+            Assert.Equal("doubao-seed-tts-3.0", doc.RootElement.GetProperty("model_id").GetString());
+            Assert.Equal("pcm", doc.RootElement.GetProperty("output_format").GetProperty("format").GetString());
+            Assert.Equal(24000, doc.RootElement.GetProperty("output_format").GetProperty("sample_rate").GetInt32());
+            Assert.Equal(1.2, doc.RootElement.GetProperty("voice_settings").GetProperty("speed").GetDouble(), 2);
+            Assert.Equal(0.9, doc.RootElement.GetProperty("voice_settings").GetProperty("volume").GetDouble(), 2);
+        }
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await foreach (var _ in provider.StreamSynthesizeAsync(new TtsRequest("ERR_30", "multi_female_vv_v3_uranus_bigtts"), settings))
+            {
+            }
+        });
+        Assert.Contains("voice not found", ex.Message);
     }
 
     [Fact]

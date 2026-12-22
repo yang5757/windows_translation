@@ -16,13 +16,13 @@ public sealed class DeepSeekSettings
 
 public sealed class DoubaoTtsSettings
 {
-    public string Endpoint { get; set; } = "https://openspeech.bytedance.com/api/v3/tts/unidirectional";
+    public string Endpoint { get; set; } = "https://voice.cn-beijing.volces.com/api/v3/text-to-speech/{voice_id}/streaming";
     public DoubaoAuthMode AuthMode { get; set; } = DoubaoAuthMode.ApiKeyV3;
     public string ApiKey { get; set; } = string.Empty;
     public string AppId { get; set; } = string.Empty;
     public string AccessKey { get; set; } = string.Empty;
-    public string ResourceId { get; set; } = "seed-tts-2.0";
-    public string Speaker { get; set; } = "zh_female_vv_uranus_bigtts";
+    public string ResourceId { get; set; } = "doubao-seed-tts-3.0";
+    public string Speaker { get; set; } = "multi_female_vv_v3_uranus_bigtts";
     public int SampleRate { get; set; } = 24000;
     public int SpeechRate { get; set; } = 0;
     public int LoudnessRate { get; set; } = 0;
@@ -93,10 +93,10 @@ public sealed class AppSettings
         DeepSeek.TimeoutSeconds = Math.Clamp(DeepSeek.TimeoutSeconds, 10, 180);
 
         DoubaoTts.Endpoint = string.IsNullOrWhiteSpace(DoubaoTts.Endpoint)
-            ? "https://openspeech.bytedance.com/api/v3/tts/unidirectional"
+            ? "https://voice.cn-beijing.volces.com/api/v3/text-to-speech/{voice_id}/streaming"
             : DoubaoTts.Endpoint.Trim();
-        DoubaoTts.ResourceId = string.IsNullOrWhiteSpace(DoubaoTts.ResourceId) ? "seed-tts-2.0" : DoubaoTts.ResourceId.Trim();
-        DoubaoTts.Speaker = string.IsNullOrWhiteSpace(DoubaoTts.Speaker) ? "zh_female_vv_uranus_bigtts" : DoubaoTts.Speaker.Trim();
+        DoubaoTts.ResourceId = string.IsNullOrWhiteSpace(DoubaoTts.ResourceId) ? "doubao-seed-tts-3.0" : DoubaoTts.ResourceId.Trim();
+        DoubaoTts.Speaker = string.IsNullOrWhiteSpace(DoubaoTts.Speaker) ? "multi_female_vv_v3_uranus_bigtts" : DoubaoTts.Speaker.Trim();
         DoubaoTts.SampleRate = DoubaoTts.SampleRate is 8000 or 16000 or 22050 or 24000 or 32000 or 44100 or 48000
             ? DoubaoTts.SampleRate
             : 24000;
