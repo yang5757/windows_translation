@@ -250,7 +250,7 @@ public sealed class AppCoordinator : IDisposable
 
         _lastExternalHwnd = targetHwnd;
         var request = new CaptureRequest(CaptureMode.WholeWindow, TargetWindowHandle: targetHwnd);
-        await RunPipelineAsync(request, trackWindow: true);
+        await RunPipelineAsync(request, trackWindow: true, isAutoFollow: isAutoFollow);
     }
 
     public async Task TranslateRegionAsync()
@@ -289,7 +289,7 @@ public sealed class AppCoordinator : IDisposable
         await RunPipelineAsync(request, trackWindow: false);
     }
 
-    private async Task RunPipelineAsync(CaptureRequest request, bool trackWindow)
+    private async Task RunPipelineAsync(CaptureRequest request, bool trackWindow, bool isAutoFollow = false)
     {
         CancelActiveTranslation();
         var cts = new CancellationTokenSource();
@@ -316,6 +316,13 @@ public sealed class AppCoordinator : IDisposable
             _currentDocument = document;
             _overlayVisible = true;
             _hiddenByTargetMinimize = false;
+
+            if (!isAutoFollow && _settings.Overlay.AutoSuggestBilingualReader)
+            {
+                _currentMode = document.Layout.RecommendBilingualReader
+                    ? OverlayRenderMode.BilingualReader
+                    : OverlayRenderMode.InPlaceOverlay;
+            }
 
             _overlay.DisplayDocument(document, _currentMode, _settings.Overlay);
             _floatingBar.SyncState(

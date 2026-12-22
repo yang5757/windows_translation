@@ -292,9 +292,9 @@
                                 <ComboBoxItem Content="双语对照阅读器 (Bilingual Reader)" Tag="BilingualReader" />
                             </ComboBox>
 
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="智能模式建议" VerticalAlignment="Center" Margin="0,5" />
+                            <TextBlock Grid.Row="1" Grid.Column="0" Text="智能模式切换" VerticalAlignment="Center" Margin="0,5" />
                             <CheckBox x:Name="OverlaySuggestReaderCheck" Grid.Row="1" Grid.Column="1"
-                                      Content="检测到长文本/密集排版时提示切换双语阅读器" VerticalAlignment="Center" Margin="0,6" />
+                                      Content="长文自动进入双语对照阅读层，短文本/界面使用原地覆盖（可随时一键互切）" VerticalAlignment="Center" Margin="0,6" />
 
                             <TextBlock Grid.Row="2" Grid.Column="0" Text="自动跟随重译" VerticalAlignment="Center" Margin="0,5" />
                             <CheckBox x:Name="OverlayAutoFollowCheck" Grid.Row="2" Grid.Column="1"

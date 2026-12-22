@@ -82,7 +82,7 @@ public sealed partial class SkiaLayoutAnalyzer : ILayoutAnalyzer
 
             var fontSize = EstimateFontSizePx(candidate.AverageLineHeight);
             var (kind, cleanedText) = ClassifyBlock(candidate, rawText, fontSize, medianFontSize, blockBg, pageBg, imgWidth);
-            var isBold = kind == DocumentBlockKind.Heading || (inkRatio >= 0.30 && candidate.Lines.Count <= 2);
+            var isBold = kind == DocumentBlockKind.Heading || (inkRatio >= 0.24 && candidate.Lines.Count <= 5);
 
             textBlocks.Add(new DocumentBlock(
                 Id: $"blk-{i + 1:D3}",
@@ -274,9 +274,13 @@ public sealed partial class SkiaLayoutAnalyzer : ILayoutAnalyzer
                 if (gapWidth >= minGutterWidth)
                 {
                     var candidateX = minX + gapStart + gapWidth / 2;
-                    var leftCount = lines.Count(l => l.Bounds.Right <= candidateX);
-                    var rightCount = lines.Count(l => l.Bounds.X >= candidateX);
-                    if (leftCount >= 2 && rightCount >= 2 && gapWidth > bestWidth)
+                    var leftLines = lines.Where(l => l.Bounds.Right <= candidateX).ToList();
+                    var rightLines = lines.Where(l => l.Bounds.X >= candidateX).ToList();
+                    if (leftLines.Count >= 2
+                        && rightLines.Count >= 2
+                        && CountDistinctVerticalRows(leftLines) >= 2
+                        && CountDistinctVerticalRows(rightLines) >= 2
+                        && gapWidth > bestWidth)
                     {
                         bestWidth = gapWidth;
                         bestCenter = candidateX;
@@ -294,6 +298,28 @@ public sealed partial class SkiaLayoutAnalyzer : ILayoutAnalyzer
         }
 
         return false;
+    }
+
+    private static int CountDistinctVerticalRows(List<NormalizedLine> columnLines)
+    {
+        if (columnLines.Count == 0) return 0;
+        var sorted = columnLines.OrderBy(l => l.Bounds.Y).ToList();
+        var rows = 1;
+        var rowBottom = sorted[0].Bounds.Bottom;
+        for (var i = 1; i < sorted.Count; i++)
+        {
+            if (sorted[i].Bounds.Y >= rowBottom - Math.Max(2, sorted[i].Bounds.Height * 0.25))
+            {
+                rows++;
+                rowBottom = sorted[i].Bounds.Bottom;
+            }
+            else if (sorted[i].Bounds.Bottom > rowBottom)
+            {
+                rowBottom = sorted[i].Bounds.Bottom;
+            }
+        }
+
+        return rows;
     }
 
     private static bool TryPartitionAroundSpanningBands(
@@ -355,21 +381,17 @@ public sealed partial class SkiaLayoutAnalyzer : ILayoutAnalyzer
             return false;
         }
 
-        // Merge consecutive non-spanning strips into candidate segments separated by spanning strips.
+        // Merge consecutive strips of the same spanning kind so multi-line paragraphs stay together.
         var candidateSegments = new List<(List<NormalizedLine> Lines, bool Spanning)>();
         for (var i = 0; i < strips.Count; i++)
         {
-            if (isSpanning[i])
-            {
-                candidateSegments.Add((strips[i], true));
-            }
-            else if (candidateSegments.Count > 0 && !candidateSegments[^1].Spanning)
+            if (candidateSegments.Count > 0 && candidateSegments[^1].Spanning == isSpanning[i])
             {
                 candidateSegments[^1].Lines.AddRange(strips[i]);
             }
             else
             {
-                candidateSegments.Add(([.. strips[i]], false));
+                candidateSegments.Add(([.. strips[i]], isSpanning[i]));
             }
         }
 
@@ -528,8 +550,18 @@ public sealed partial class SkiaLayoutAnalyzer : ILayoutAnalyzer
 
         var verticalGap = next.Bounds.Y - prev.Bounds.Bottom;
         var refHeight = Math.Max(prev.Bounds.Height, next.Bounds.Height);
+        var maxParagraphGap = Math.Max(refHeight * 0.52, medianLineHeight * 0.52);
         if (verticalGap < -Math.Min(prev.Bounds.Height, next.Bounds.Height) * 0.35
-            || verticalGap > Math.Max(refHeight * 0.85, medianLineHeight * 0.85))
+            || verticalGap > maxParagraphGap)
+        {
+            return false;
+        }
+
+        // If the previous line ended a sentence on a noticeably short line and there is a visible gap, start a new paragraph.
+        if (current.Bounds.Width >= 140
+            && prev.Bounds.Width <= current.Bounds.Width * 0.78
+            && verticalGap >= Math.Max(4, medianLineHeight * 0.25)
+            && EndsWithSentenceTerminator(prev.Text))
         {
             return false;
         }
@@ -573,6 +605,17 @@ public sealed partial class SkiaLayoutAnalyzer : ILayoutAnalyzer
         }
 
         return true;
+    }
+
+    private static bool EndsWithSentenceTerminator(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        var last = text.TrimEnd()[^1];
+        return last is '.' or '!' or '?' or ':' or '。' or '！' or '？' or '：';
     }
 
     private static bool EndsWithContinuationPunctuation(string text)
@@ -650,7 +693,8 @@ public sealed partial class SkiaLayoutAnalyzer : ILayoutAnalyzer
             && !text.EndsWith(';')
             && !text.EndsWith('，');
 
-        if ((isLargeFont && isConciseHeading) || (fontSizePx >= 24.0 && candidate.Lines.Count == 1 && text.Length <= 90))
+        if ((isLargeFont && isConciseHeading)
+            || (fontSizePx >= 20.0 && candidate.Lines.Count == 1 && text.Length <= 80 && !text.EndsWith('.')))
         {
             return (DocumentBlockKind.Heading, text.Trim());
         }

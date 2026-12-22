@@ -10,6 +10,8 @@ namespace WindowsTranslation.Capture.Ocr;
 
 public sealed class RapidOcrOnnxEngine : IOcrEngine, IDisposable
 {
+    private static readonly RapidOcrOptions DesktopOcrOptions = CreateDesktopOcrOptions();
+
     private readonly string _customModelDirectory;
     private readonly int _numThreads;
     private readonly object _sync = new();
@@ -85,13 +87,28 @@ public sealed class RapidOcrOnnxEngine : IOcrEngine, IDisposable
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 ct.ThrowIfCancellationRequested();
                 var engine = EnsureInitializedLocked();
-                raw = engine.Detect(bitmap, RapidOcrOptions.Default);
+                raw = engine.Detect(bitmap, DesktopOcrOptions);
             }
 
             var lines = ConvertBlocks(raw.TextBlocks, bitmap.Width, bitmap.Height);
             sw.Stop();
             return new CoreOcrResult(lines, OcrEngineKind.RapidOcrOnnx, sw.Elapsed);
         }, ct);
+    }
+
+    private static RapidOcrOptions CreateDesktopOcrOptions()
+    {
+        var defaults = RapidOcrOptions.Default;
+        return new RapidOcrOptions
+        {
+            Padding = defaults.Padding,
+            ImgResize = defaults.ImgResize,
+            BoxScoreThresh = defaults.BoxScoreThresh,
+            BoxThresh = defaults.BoxThresh,
+            UnClipRatio = defaults.UnClipRatio,
+            DoAngle = false,
+            MostAngle = false
+        };
     }
 
     private RapidOcr EnsureInitializedLocked()

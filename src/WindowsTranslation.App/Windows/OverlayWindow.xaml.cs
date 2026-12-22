@@ -164,7 +164,8 @@ public partial class OverlayWindow : Window
             if (string.Equals(id, blockId, StringComparison.Ordinal))
             {
                 card.BorderBrush = accentBrush;
-                card.BorderThickness = new Thickness(2);
+                card.BorderThickness = new Thickness(3, 0, 0, 0);
+                card.Background = new SolidColorBrush(WpfColor.FromArgb(30, 59, 130, 246));
                 card.BringIntoView();
             }
             else
@@ -172,7 +173,8 @@ public partial class OverlayWindow : Window
                 card.BorderBrush = _originalCardBorders.TryGetValue("reader:" + id, out var orig)
                     ? orig
                     : WpfBrushes.Transparent;
-                card.BorderThickness = new Thickness(1);
+                card.BorderThickness = new Thickness(3, 0, 0, 0);
+                card.Background = WpfBrushes.Transparent;
             }
         }
     }
@@ -254,9 +256,14 @@ public partial class OverlayWindow : Window
             ? "Microsoft YaHei UI"
             : _overlaySettings.ReaderFontFamily);
 
+        var hasProseContent = _document.Blocks.Any(b =>
+            b.Source.Kind is DocumentBlockKind.Heading or DocumentBlockKind.Paragraph or DocumentBlockKind.ListItem);
+
         foreach (var block in _document.Blocks.OrderBy(b => b.Source.ReadingOrder))
         {
-            if (block.Source.Kind == DocumentBlockKind.ImageRegion || !block.Source.IsTranslatable)
+            if (block.Source.Kind == DocumentBlockKind.ImageRegion
+                || !block.Source.IsTranslatable
+                || ShouldSkipReaderNoise(block.Source, hasProseContent))
             {
                 continue;
             }
@@ -276,14 +283,12 @@ public partial class OverlayWindow : Window
                 block.Source.BackgroundColor,
                 block.Source.ForegroundColor);
             var fgBrush = new SolidColorBrush(OverlayGeometryHelper.ToWpfColor(safeFgRgb));
-            var subtleBorder = new SolidColorBrush(block.Source.BackgroundColor.IsDark
-                ? WpfColor.FromArgb(65, 255, 255, 255)
-                : WpfColor.FromArgb(45, 0, 0, 0));
-
-            if (!string.IsNullOrWhiteSpace(block.ErrorMessage))
-            {
-                subtleBorder = new SolidColorBrush(WpfColor.FromArgb(200, 239, 68, 68));
-            }
+            var hoverBorder = new SolidColorBrush(block.Source.BackgroundColor.IsDark
+                ? WpfColor.FromArgb(80, 255, 255, 255)
+                : WpfColor.FromArgb(55, 0, 0, 0));
+            var subtleBorder = !string.IsNullOrWhiteSpace(block.ErrorMessage)
+                ? new SolidColorBrush(WpfColor.FromArgb(200, 239, 68, 68))
+                : WpfBrushes.Transparent;
 
             var fontSize = OverlayGeometryHelper.EstimateFittedFontSize(
                 displayText,
@@ -368,8 +373,23 @@ public partial class OverlayWindow : Window
                 ToolTip = tooltipText
             };
 
-            border.MouseEnter += (_, _) => microBar.Visibility = Visibility.Visible;
-            border.MouseLeave += (_, _) => microBar.Visibility = Visibility.Collapsed;
+            var capturedBlockId = block.Source.Id;
+            border.MouseEnter += (_, _) =>
+            {
+                microBar.Visibility = Visibility.Visible;
+                if (!string.Equals(_activeTtsBlockId, capturedBlockId, StringComparison.Ordinal))
+                {
+                    border.BorderBrush = hoverBorder;
+                }
+            };
+            border.MouseLeave += (_, _) =>
+            {
+                microBar.Visibility = Visibility.Collapsed;
+                if (!string.Equals(_activeTtsBlockId, capturedBlockId, StringComparison.Ordinal))
+                {
+                    border.BorderBrush = subtleBorder;
+                }
+            };
 
             Canvas.SetLeft(border, rect.X);
             Canvas.SetTop(border, rect.Y);
@@ -391,11 +411,19 @@ public partial class OverlayWindow : Window
         }
 
         var isDark = _document.Layout.IsDarkTheme;
-        var pageBg = isDark ? WpfColor.FromArgb(245, 22, 25, 34) : WpfColor.FromArgb(248, 250, 251, 253);
-        var headerBg = isDark ? WpfColor.FromRgb(29, 34, 46) : WpfColor.FromRgb(241, 245, 249);
-        var cardBg = isDark ? WpfColor.FromRgb(33, 38, 52) : WpfColor.FromRgb(255, 255, 255);
-        var borderColor = isDark ? WpfColor.FromArgb(55, 255, 255, 255) : WpfColor.FromRgb(226, 232, 240);
-        var primaryInk = isDark ? WpfColor.FromRgb(241, 245, 249) : WpfColor.FromRgb(15, 23, 42);
+        var sampledBg = _document.Layout.PageBackgroundColor;
+        var pageBg = isDark
+            ? WpfColor.FromArgb(248, sampledBg.R, sampledBg.G, sampledBg.B)
+            : WpfColor.FromArgb(250, Math.Max((byte)245, sampledBg.R), Math.Max((byte)245, sampledBg.G), Math.Max((byte)247, sampledBg.B));
+        var headerBg = isDark
+            ? WpfColor.FromRgb((byte)Math.Min(255, sampledBg.R + 18), (byte)Math.Min(255, sampledBg.G + 20), (byte)Math.Min(255, sampledBg.B + 26))
+            : WpfColor.FromRgb(244, 246, 250);
+        var hoverBg = isDark
+            ? WpfColor.FromArgb(24, 255, 255, 255)
+            : WpfColor.FromArgb(14, 15, 23, 42);
+        var borderColor = isDark ? WpfColor.FromArgb(38, 255, 255, 255) : WpfColor.FromRgb(226, 232, 240);
+        var primaryInk = isDark ? WpfColor.FromRgb(245, 247, 250) : WpfColor.FromRgb(15, 23, 42);
+        var sourceInk = isDark ? WpfColor.FromRgb(228, 231, 235) : WpfColor.FromRgb(30, 41, 59);
         var secondaryInk = isDark ? WpfColor.FromRgb(148, 163, 184) : WpfColor.FromRgb(100, 116, 139);
 
         BilingualLayer.Background = new SolidColorBrush(pageBg);
@@ -405,15 +433,23 @@ public partial class OverlayWindow : Window
         ReaderTitleText.Foreground = new SolidColorBrush(primaryInk);
         ReaderStatsText.Foreground = new SolidColorBrush(secondaryInk);
         ReaderWarningText.Foreground = new SolidColorBrush(primaryInk);
+        ReaderSearchBox.Background = new SolidColorBrush(isDark ? WpfColor.FromRgb(26, 30, 38) : WpfColor.FromRgb(255, 255, 255));
+        ReaderSearchBox.Foreground = new SolidColorBrush(primaryInk);
+        ReaderSearchBox.CaretBrush = new SolidColorBrush(primaryInk);
+        ReaderSearchBox.BorderBrush = new SolidColorBrush(borderColor);
 
         var title = string.IsNullOrWhiteSpace(_document.Capture.TargetWindowTitle)
             ? "区域翻译结果"
             : _document.Capture.TargetWindowTitle;
         ReaderTitleText.Text = title;
 
-        var translatableCount = _document.Blocks.Count(b => b.Source.IsTranslatable);
+        var orderedBlocks = _document.Blocks.OrderBy(b => b.Source.ReadingOrder).ToList();
+        var hasProseContent = orderedBlocks.Any(b =>
+            b.Source.Kind is DocumentBlockKind.Heading or DocumentBlockKind.Paragraph or DocumentBlockKind.ListItem);
+        var visibleTranslatableCount = orderedBlocks.Count(b =>
+            b.Source.IsTranslatable && !ShouldSkipReaderNoise(b.Source, hasProseContent));
         ReaderStatsText.Text =
-            $"共 {translatableCount} 段 · 目标语言 {_document.TargetLanguage} · 缓存命中 {_document.CacheHits} · API 调用 {_document.ApiCalls}";
+            $"共 {visibleTranslatableCount} 段 · {_document.TargetLanguage} · 缓存 {_document.CacheHits} · API {_document.ApiCalls}";
 
         if (!string.IsNullOrWhiteSpace(_document.Warning))
         {
@@ -430,10 +466,10 @@ public partial class OverlayWindow : Window
             ? "Microsoft YaHei UI"
             : _overlaySettings.ReaderFontFamily);
 
-        var orderedBlocks = _document.Blocks.OrderBy(b => b.Source.ReadingOrder).ToList();
-        var cardBorderBrush = new SolidColorBrush(borderColor);
         var primaryBrush = new SolidColorBrush(primaryInk);
-        var secondaryBrush = new SolidColorBrush(secondaryInk);
+        var sourceBrush = new SolidColorBrush(sourceInk);
+        var hoverBrush = new SolidColorBrush(hoverBg);
+        var imageBorderBrush = new SolidColorBrush(borderColor);
 
         for (var i = 0; i < orderedBlocks.Count; i++)
         {
@@ -445,7 +481,7 @@ public partial class OverlayWindow : Window
                     continue;
                 }
 
-                var imgCard = BuildImageCard(block.Source.CroppedImagePng, cardBg, cardBorderBrush);
+                var imgCard = BuildImageCard(block.Source.CroppedImagePng, imageBorderBrush);
                 if (imgCard is not null)
                 {
                     ReaderContentPanel.Children.Add(imgCard);
@@ -454,7 +490,7 @@ public partial class OverlayWindow : Window
                 continue;
             }
 
-            if (!block.Source.IsTranslatable)
+            if (!block.Source.IsTranslatable || ShouldSkipReaderNoise(block.Source, hasProseContent))
             {
                 continue;
             }
@@ -476,15 +512,76 @@ public partial class OverlayWindow : Window
                 blockIndex,
                 translated,
                 fontFamily,
-                cardBg,
-                cardBorderBrush,
                 primaryBrush,
-                secondaryBrush);
+                sourceBrush,
+                hoverBrush,
+                isDark);
 
             ReaderContentPanel.Children.Add(card);
             _readerBlockCards[block.Source.Id] = card;
-            _originalCardBorders["reader:" + block.Source.Id] = cardBorderBrush;
+            _originalCardBorders["reader:" + block.Source.Id] = WpfBrushes.Transparent;
         }
+    }
+
+    private static bool ShouldSkipReaderNoise(DocumentBlock block, bool hasProseContent)
+    {
+        if (!hasProseContent)
+        {
+            return false;
+        }
+
+        var text = block.SourceText.Trim();
+        if (text.Length == 0)
+        {
+            return true;
+        }
+
+        var letters = 0;
+        foreach (var ch in text)
+        {
+            if (char.IsLetter(ch))
+            {
+                letters++;
+            }
+        }
+
+        // Skip pure punctuation / ellipsis / stray symbol blocks even if misclassified as Paragraph.
+        if (letters == 0 && text.Length <= 6)
+        {
+            return true;
+        }
+
+        if (block.Kind != DocumentBlockKind.UiLabel)
+        {
+            return false;
+        }
+
+        // Skip single-token social handles like @username and tiny UI metric badges (e.g. "26", "839", "me").
+        if (text.StartsWith('@') && !text.Contains(' '))
+        {
+            return true;
+        }
+
+        return text.Length <= 3 || (letters <= 2 && text.Length <= 10);
+    }
+
+    private static string FormatListText(string text, bool isList)
+    {
+        if (!isList)
+        {
+            return text;
+        }
+
+        var trimmed = text.TrimStart();
+        if (trimmed.StartsWith("•", StringComparison.Ordinal)
+            || trimmed.StartsWith("-", StringComparison.Ordinal)
+            || trimmed.StartsWith("*", StringComparison.Ordinal)
+            || (trimmed.Length >= 2 && char.IsDigit(trimmed[0]) && (trimmed[1] is '.' or ')' or '、' || (trimmed.Length >= 3 && char.IsDigit(trimmed[1]) && trimmed[2] is '.' or ')' or '、'))))
+        {
+            return trimmed;
+        }
+
+        return "• " + trimmed;
     }
 
     private Border BuildTextCard(
@@ -492,36 +589,38 @@ public partial class OverlayWindow : Window
         int blockIndex,
         string translatedText,
         WpfFontFamily fontFamily,
-        WpfColor cardBg,
-        System.Windows.Media.Brush cardBorderBrush,
         System.Windows.Media.Brush primaryBrush,
-        System.Windows.Media.Brush secondaryBrush)
+        System.Windows.Media.Brush sourceBrush,
+        System.Windows.Media.Brush hoverBrush,
+        bool isDark)
     {
         var isHeading = block.Source.Kind == DocumentBlockKind.Heading;
         var isList = block.Source.Kind == DocumentBlockKind.ListItem;
+        var isBold = isHeading || block.Source.IsBold;
 
-        var translatedSize = isHeading ? 18.0 : 14.5;
-        var sourceSize = isHeading ? 13.5 : 12.5;
+        var sourceSize = isHeading ? 22.0 : 14.5;
+        var translatedSize = isHeading ? 21.0 : 15.0;
 
         var sourceTb = new TextBlock
         {
-            Text = (isList ? "• " : string.Empty) + block.Source.SourceText,
-            Foreground = secondaryBrush,
+            Text = FormatListText(block.Source.SourceText, isList),
+            Foreground = isBold ? primaryBrush : sourceBrush,
             FontFamily = fontFamily,
             FontSize = sourceSize,
+            FontWeight = isBold ? FontWeights.Bold : FontWeights.Normal,
             TextWrapping = TextWrapping.Wrap,
-            LineHeight = sourceSize * 1.45
+            LineHeight = sourceSize * (isHeading ? 1.3 : 1.52)
         };
 
         var translatedTb = new TextBlock
         {
-            Text = (isList ? "• " : string.Empty) + translatedText,
+            Text = FormatListText(translatedText, isList),
             Foreground = primaryBrush,
             FontFamily = fontFamily,
             FontSize = translatedSize,
-            FontWeight = isHeading || block.Source.IsBold ? FontWeights.SemiBold : FontWeights.Normal,
+            FontWeight = isBold ? FontWeights.Bold : FontWeights.Normal,
             TextWrapping = TextWrapping.Wrap,
-            LineHeight = translatedSize * 1.5
+            LineHeight = translatedSize * (isHeading ? 1.35 : 1.58)
         };
 
         UIElement bodyContent;
@@ -529,8 +628,8 @@ public partial class OverlayWindow : Window
         {
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.15, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.12, GridUnitType.Star) });
             Grid.SetColumn(sourceTb, 0);
             Grid.SetColumn(translatedTb, 2);
             grid.Children.Add(sourceTb);
@@ -539,94 +638,122 @@ public partial class OverlayWindow : Window
         }
         else
         {
+            // Match editorial bilingual flow (Image 2): original text on top, translation directly below.
             var stack = new StackPanel();
-            translatedTb.Margin = new Thickness(0, 0, 0, 5);
-            stack.Children.Add(translatedTb);
+            sourceTb.Margin = new Thickness(0, 0, 0, isHeading ? 8 : 6);
             stack.Children.Add(sourceTb);
+            stack.Children.Add(translatedTb);
             bodyContent = stack;
         }
 
-        var actionRow = new StackPanel
+        var hoverToolbar = new Border
         {
-            Orientation = WpfOrientation.Horizontal,
+            Background = new SolidColorBrush(isDark ? WpfColor.FromArgb(230, 24, 28, 38) : WpfColor.FromArgb(238, 248, 250, 252)),
+            BorderBrush = new SolidColorBrush(isDark ? WpfColor.FromArgb(65, 255, 255, 255) : WpfColor.FromRgb(203, 213, 225)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(4, 2, 4, 2),
             HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-            Margin = new Thickness(0, 8, 0, 0)
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, -6, 0, 0),
+            Visibility = Visibility.Collapsed
         };
 
-        if (!string.IsNullOrWhiteSpace(block.ErrorMessage))
-        {
-            actionRow.Children.Add(new TextBlock
-            {
-                Text = $"⚠ {block.ErrorMessage}",
-                Foreground = new SolidColorBrush(WpfColor.FromRgb(239, 68, 68)),
-                FontSize = 11.5,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 10, 0)
-            });
-        }
+        var toolbarButtons = new StackPanel { Orientation = WpfOrientation.Horizontal };
 
         var speakBtn = new System.Windows.Controls.Button
         {
-            Style = (Style)FindResource("DialogSecondaryButtonStyle"),
-            Content = "🔊 朗读此段",
-            Padding = new Thickness(8, 3, 8, 3),
-            FontSize = 11.5,
-            Margin = new Thickness(0, 0, 6, 0)
+            Style = (Style)FindResource("MicroIconButtonStyle"),
+            Content = "🔊 朗读",
+            ToolTip = "使用豆包 TTS 3 朗读此段",
+            Margin = new Thickness(0, 0, 4, 0)
         };
         speakBtn.Click += (_, _) => SpeakSingleBlockRequested?.Invoke(this, block);
 
         var playFromHereBtn = new System.Windows.Controls.Button
         {
-            Style = (Style)FindResource("DialogSecondaryButtonStyle"),
-            Content = "▶ 从此处连播",
-            Padding = new Thickness(8, 3, 8, 3),
-            FontSize = 11.5,
-            Margin = new Thickness(0, 0, 6, 0)
+            Style = (Style)FindResource("MicroIconButtonStyle"),
+            Content = "▶ 连播",
+            ToolTip = "从本段开始连续朗读",
+            Margin = new Thickness(0, 0, 4, 0)
         };
         playFromHereBtn.Click += (_, _) => PlayFromBlockIndexRequested?.Invoke(this, blockIndex);
 
         var copyBtn = new System.Windows.Controls.Button
         {
-            Style = (Style)FindResource("DialogSecondaryButtonStyle"),
-            Content = "复制译文",
-            Padding = new Thickness(8, 3, 8, 3),
-            FontSize = 11.5,
-            Margin = new Thickness(0, 0, 6, 0)
+            Style = (Style)FindResource("MicroIconButtonStyle"),
+            Content = "复制",
+            ToolTip = "复制译文",
+            Margin = new Thickness(0, 0, 4, 0)
         };
         copyBtn.Click += (_, _) => CopyToClipboardSafe(translatedText, "已复制译文");
 
         var copyBilingualBtn = new System.Windows.Controls.Button
         {
-            Style = (Style)FindResource("DialogSecondaryButtonStyle"),
-            Content = "复制双语",
-            Padding = new Thickness(8, 3, 8, 3),
-            FontSize = 11.5
+            Style = (Style)FindResource("MicroIconButtonStyle"),
+            Content = "双语",
+            ToolTip = "复制原文与译文"
         };
         copyBilingualBtn.Click += (_, _) =>
             CopyToClipboardSafe($"{block.Source.SourceText}\n{translatedText}", "已复制双语段落");
 
-        actionRow.Children.Add(speakBtn);
-        actionRow.Children.Add(playFromHereBtn);
-        actionRow.Children.Add(copyBtn);
-        actionRow.Children.Add(copyBilingualBtn);
+        toolbarButtons.Children.Add(speakBtn);
+        toolbarButtons.Children.Add(playFromHereBtn);
+        toolbarButtons.Children.Add(copyBtn);
+        toolbarButtons.Children.Add(copyBilingualBtn);
+        hoverToolbar.Child = toolbarButtons;
+
+        var contentGrid = new Grid();
+        contentGrid.Children.Add(bodyContent);
+        contentGrid.Children.Add(hoverToolbar);
 
         var outerStack = new StackPanel();
-        outerStack.Children.Add(bodyContent);
-        outerStack.Children.Add(actionRow);
+        outerStack.Children.Add(contentGrid);
 
-        return new Border
+        if (!string.IsNullOrWhiteSpace(block.ErrorMessage))
         {
-            Background = new SolidColorBrush(cardBg),
-            BorderBrush = cardBorderBrush,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(14, 11, 14, 10),
-            Margin = new Thickness(0, 0, 0, 10),
+            outerStack.Children.Add(new TextBlock
+            {
+                Text = $"⚠ {block.ErrorMessage}",
+                Foreground = new SolidColorBrush(WpfColor.FromRgb(239, 68, 68)),
+                FontSize = 11.5,
+                Margin = new Thickness(0, 4, 0, 0)
+            });
+        }
+
+        var card = new Border
+        {
+            Background = WpfBrushes.Transparent,
+            BorderBrush = WpfBrushes.Transparent,
+            BorderThickness = new Thickness(3, 0, 0, 0),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(isList ? 14 : 10, isHeading ? 8 : 6, 10, isHeading ? 8 : 6),
+            Margin = new Thickness(0, isHeading ? 6 : 0, 0, isHeading ? 12 : 14),
             Child = outerStack
         };
+
+        var blockId = block.Source.Id;
+        card.MouseEnter += (_, _) =>
+        {
+            hoverToolbar.Visibility = Visibility.Visible;
+            if (!string.Equals(_activeTtsBlockId, blockId, StringComparison.Ordinal))
+            {
+                card.Background = hoverBrush;
+            }
+        };
+        card.MouseLeave += (_, _) =>
+        {
+            hoverToolbar.Visibility = Visibility.Collapsed;
+            if (!string.Equals(_activeTtsBlockId, blockId, StringComparison.Ordinal))
+            {
+                card.Background = WpfBrushes.Transparent;
+            }
+        };
+
+        return card;
     }
 
-    private static Border? BuildImageCard(byte[] pngBytes, WpfColor cardBg, System.Windows.Media.Brush borderBrush)
+    private static Border? BuildImageCard(byte[] pngBytes, System.Windows.Media.Brush borderBrush)
     {
         try
         {
@@ -641,19 +768,20 @@ public partial class OverlayWindow : Window
             var image = new WpfImage
             {
                 Source = bitmap,
-                MaxHeight = 320,
+                MaxHeight = 280,
                 Stretch = Stretch.Uniform,
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Center
             };
 
             return new Border
             {
-                Background = new SolidColorBrush(cardBg),
+                Background = WpfBrushes.Transparent,
                 BorderBrush = borderBrush,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(10),
-                Margin = new Thickness(0, 0, 0, 10),
+                ClipToBounds = true,
+                Padding = new Thickness(0),
+                Margin = new Thickness(10, 4, 10, 14),
                 Child = image
             };
         }

@@ -401,6 +401,56 @@ public sealed class CaptureOcrLayoutTests
         return ImageMetricsHelper.EncodePng(bmp);
     }
 
+    [Fact]
+    public void SkiaLayoutAnalyzer_SingleRowIconBarDoesNotSplitParagraphs_AndBlankLineSeparatesParagraphs()
+    {
+        var png = CreateSolidPng(500, 720, SKColors.Black);
+        var ocr = new OcrResult(
+            [
+                // Heading
+                new OcrLine("Ways to make money with AI in 2027", new PixelRect(28, 40, 420, 36), 0.98f),
+                // Single-row social metric bar (5 small items on one row — must NOT trigger false 2-column split)
+                new OcrLine("26", new PixelRect(30, 100, 30, 20), 0.95f),
+                new OcrLine("130", new PixelRect(130, 100, 40, 20), 0.95f),
+                new OcrLine("839", new PixelRect(230, 100, 40, 20), 0.95f),
+                new OcrLine("50k", new PixelRect(330, 100, 40, 20), 0.95f),
+                new OcrLine("share", new PixelRect(430, 100, 40, 20), 0.95f),
+                // Paragraph 1 (3 tightly spaced lines, 3px gap)
+                new OcrLine("Three years ago, an agency needed a designer, an editor and a", new PixelRect(30, 160, 420, 20), 0.97f),
+                new OcrLine("community manager to ship a website and a month of posts.", new PixelRect(30, 183, 415, 20), 0.97f),
+                new OcrLine("That gap is what this whole article is about.", new PixelRect(30, 206, 310, 20), 0.97f),
+                // Paragraph 2 (separated by 22px blank line)
+                new OcrLine("Making content, code and design now costs almost nothing.", new PixelRect(30, 248, 425, 20), 0.97f),
+                new OcrLine("You sit in the middle, with AI as your team, and keep the difference.", new PixelRect(30, 271, 430, 20), 0.97f),
+                // Subheading (separated by 24px gap)
+                new OcrLine("The summary", new PixelRect(30, 315, 145, 26), 0.97f),
+                // Paragraph 3 (separated by 20px gap)
+                new OcrLine("Read this first, then jump to the one that fits you.", new PixelRect(30, 361, 390, 20), 0.97f)
+            ],
+            OcrEngineKind.RapidOcrOnnx,
+            TimeSpan.FromMilliseconds(10));
+
+        var analyzer = new SkiaLayoutAnalyzer();
+        var doc = analyzer.Analyze(png, 500, 720, ocr);
+
+        var paragraphs = doc.Blocks.Where(b => b.Kind == DocumentBlockKind.Paragraph).ToList();
+        var headings = doc.Blocks.Where(b => b.Kind == DocumentBlockKind.Heading).ToList();
+
+        Assert.True(doc.RecommendBilingualReader);
+        Assert.Equal(2, headings.Count);
+        Assert.Contains(headings, h => h.SourceText.Contains("Ways to make money"));
+        Assert.Contains(headings, h => h.SourceText == "The summary");
+
+        Assert.Equal(3, paragraphs.Count);
+        Assert.Contains("Three years ago", paragraphs[0].SourceText);
+        Assert.Contains("whole article is about.", paragraphs[0].SourceText);
+        Assert.DoesNotContain("Making content", paragraphs[0].SourceText);
+
+        Assert.Contains("Making content", paragraphs[1].SourceText);
+        Assert.Contains("keep the difference.", paragraphs[1].SourceText);
+        Assert.Contains("Read this first", paragraphs[2].SourceText);
+    }
+
     private sealed class FakeOcrEngine : IOcrEngine
     {
         private readonly string _text;
