@@ -15,6 +15,7 @@ public sealed class TrayIconService : IDisposable
     public event EventHandler? ToggleModeRequested;
     public event EventHandler? ToggleVisibilityRequested;
     public event EventHandler? ShowFloatingBarRequested;
+    public event EventHandler? StopTranslationRequested;
     public event EventHandler? StopTtsRequested;
     public event EventHandler? OpenSettingsRequested;
     public event EventHandler? ExitRequested;
@@ -26,6 +27,7 @@ public sealed class TrayIconService : IDisposable
         var menu = new WinForms.ContextMenuStrip();
         menu.Items.Add("翻译当前窗口", null, (_, _) => TranslateWindowRequested?.Invoke(this, EventArgs.Empty));
         menu.Items.Add("框选区域翻译", null, (_, _) => TranslateRegionRequested?.Invoke(this, EventArgs.Empty));
+        menu.Items.Add("停止 / 暂停翻译", null, (_, _) => StopTranslationRequested?.Invoke(this, EventArgs.Empty));
         menu.Items.Add(new WinForms.ToolStripSeparator());
         menu.Items.Add("切换原位覆盖 / 双语阅读", null, (_, _) => ToggleModeRequested?.Invoke(this, EventArgs.Empty));
         menu.Items.Add("显示 / 隐藏覆盖层", null, (_, _) => ToggleVisibilityRequested?.Invoke(this, EventArgs.Empty));

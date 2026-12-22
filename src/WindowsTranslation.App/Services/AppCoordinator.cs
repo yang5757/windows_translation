@@ -116,7 +116,7 @@ public sealed class AppCoordinator : IDisposable
         _floatingBar.TtsPreviousRequested += async (_, _) => await SafeRunTtsAsync(() => _providers.TtsPlaybackController.PreviousAsync());
         _floatingBar.TtsContentModeChanged += (_, mode) => SetTtsContentMode(mode);
         _floatingBar.OpenSettingsRequested += (_, _) => OpenSettings();
-        _floatingBar.CancelTranslationRequested += (_, _) => CancelActiveTranslation();
+        _floatingBar.CancelTranslationRequested += (_, _) => StopAndPauseTranslation();
 
         _overlay.SpeakSingleBlockRequested += async (_, block) => await SpeakSingleBlockAsync(block);
         _overlay.PlayFromBlockIndexRequested += async (_, index) => await PlayDocumentFromIndexAsync(index);
@@ -131,6 +131,7 @@ public sealed class AppCoordinator : IDisposable
         _tray.ToggleModeRequested += (_, _) => ToggleMode();
         _tray.ToggleVisibilityRequested += (_, _) => SetOverlayVisibility(!_overlayVisible);
         _tray.ShowFloatingBarRequested += (_, _) => ShowFloatingBar();
+        _tray.StopTranslationRequested += (_, _) => StopAndPauseTranslation();
         _tray.StopTtsRequested += (_, _) => _providers.TtsPlaybackController.Stop();
         _tray.OpenSettingsRequested += (_, _) => OpenSettings();
         _tray.ExitRequested += (_, _) => System.Windows.Application.Current.Shutdown();
@@ -194,7 +195,14 @@ public sealed class AppCoordinator : IDisposable
                 ToggleMode();
                 break;
             case HotkeyAction.ToggleVisibility:
-                SetOverlayVisibility(!_overlayVisible);
+                if (_translationCts is not null)
+                {
+                    StopAndPauseTranslation();
+                }
+                else
+                {
+                    SetOverlayVisibility(!_overlayVisible);
+                }
                 break;
             case HotkeyAction.StopTts:
                 _providers.TtsPlaybackController.Stop();
@@ -386,6 +394,34 @@ public sealed class AppCoordinator : IDisposable
                 // Ignore cancellation race.
             }
         }
+    }
+
+    public void StopAndPauseTranslation()
+    {
+        CancelActiveTranslation();
+
+        if (_settings.Overlay.AutoFollowEnabled)
+        {
+            _settings.Overlay.AutoFollowEnabled = false;
+            _autoFollow.Configure(false, _settings.Overlay.AutoFollowDebounceMs);
+            SaveSettingsSafe();
+        }
+
+        _autoFollow.StopTracking();
+        _providers.TtsPlaybackController.Stop();
+
+        _overlayVisible = false;
+        _hiddenByTargetMinimize = false;
+        _overlay.Hide();
+
+        _floatingBar.SyncState(
+            _currentMode,
+            _overlayVisible,
+            _settings.Overlay.AutoFollowEnabled,
+            _clickThrough,
+            _currentTtsContentMode);
+        _floatingBar.UpdatePipelineStatus(null, isRunning: false);
+        _floatingBar.ShowTransientMessage("已停止/暂停翻译（自动跟随已关闭）");
     }
 
     private void ToggleMode()

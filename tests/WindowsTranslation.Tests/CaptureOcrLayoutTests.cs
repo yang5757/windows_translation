@@ -451,6 +451,28 @@ public sealed class CaptureOcrLayoutTests
         Assert.Contains("Read this first", paragraphs[2].SourceText);
     }
 
+    [Fact]
+    public void FallbackOcrEngine_MergeLatinRapidWithWinRtCjk_ReplacesChineseHallucinationsKeepsEnglish()
+    {
+        var rapidLines = new List<OcrLine>
+        {
+            new("a 17:21 B [2 tushid: A", new PixelRect(69, 163, 171, 25), 0.97f),
+            new("Ways to make money with AI in 2027", new PixelRect(32, 287, 411, 34), 0.99f)
+        };
+        var winRtLines = new List<OcrLine>
+        {
+            new("服务号：机器之心", new PixelRect(68, 162, 168, 24), 0.90f),
+            new("Ways tO make money with AI in 2027", new PixelRect(32, 287, 411, 34), 0.90f)
+        };
+
+        var merged = FallbackOcrEngine.MergeLatinRapidWithWinRtCjk(rapidLines, winRtLines);
+
+        Assert.Equal(2, merged.Count);
+        Assert.Contains(merged, l => l.Text == "服务号：机器之心");
+        Assert.Contains(merged, l => l.Text == "Ways to make money with AI in 2027");
+        Assert.DoesNotContain(merged, l => l.Text.Contains("tushid"));
+    }
+
     private sealed class FakeOcrEngine : IOcrEngine
     {
         private readonly string _text;

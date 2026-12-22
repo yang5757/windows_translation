@@ -51,6 +51,13 @@
                         ToolTip="框选屏幕任意区域进行翻译"
                         Click="OnTranslateRegionClick" />
 
+                <Button x:Name="StopTranslationButton"
+                        Style="{StaticResource ToolbarButtonStyle}"
+                        Content="⏹ 停止"
+                        Foreground="#FCA5A5"
+                        ToolTip="立即停止/暂停翻译、关闭自动跟随并隐藏覆盖层"
+                        Click="OnCancelTaskClick" />
+
                 <Border Width="1" Height="18" Background="#2EFFFFFF" Margin="6,0" />
 
                 <!-- Mode switch -->

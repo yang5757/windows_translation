@@ -58,9 +58,9 @@ public static class OverlayGeometryHelper
             var estimatedLines = Math.Ceiling(effectiveChars / charsPerLine);
             var explicitBreaks = text.Count(c => c == '\n');
             estimatedLines = Math.Max(estimatedLines, explicitBreaks + 1);
-            var requiredHeight = estimatedLines * (target * 1.28);
+            var requiredHeight = estimatedLines * (target * 1.20);
 
-            if (requiredHeight <= usableH * 1.15)
+            if (requiredHeight <= usableH * 1.02)
             {
                 break;
             }

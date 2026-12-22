@@ -272,6 +272,12 @@ public partial class OverlayWindow : Window
                 ? block.Source.SourceText
                 : block.TranslatedText;
 
+            if (string.IsNullOrWhiteSpace(block.ErrorMessage)
+                && string.Equals(displayText.Trim(), block.Source.SourceText.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
             var rect = OverlayGeometryHelper.ToCanvasDipRect(block.Source.Bounds, imgW, imgH, canvasW, canvasH);
             if (rect.IsEmpty)
             {
@@ -310,8 +316,8 @@ public partial class OverlayWindow : Window
                     : FontWeights.Normal,
                 TextWrapping = TextWrapping.Wrap,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                VerticalAlignment = VerticalAlignment.Center,
-                LineHeight = fontSize * 1.26,
+                VerticalAlignment = VerticalAlignment.Top,
+                LineHeight = fontSize * 1.18,
                 LineStackingStrategy = LineStackingStrategy.BlockLineHeight
             };
             container.Children.Add(textBlock);
@@ -363,12 +369,12 @@ public partial class OverlayWindow : Window
             {
                 Width = rect.Width,
                 MinHeight = rect.Height,
-                MaxHeight = Math.Max(rect.Height * 1.45, rect.Height + 28),
+                MaxHeight = Math.Max(rect.Height * 1.65, rect.Height + 36),
                 Background = new SolidColorBrush(bgColor),
                 BorderBrush = subtleBorder,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(4, 2, 4, 2),
+                Padding = new Thickness(3, 1, 3, 1),
                 Child = container,
                 ToolTip = tooltipText
             };

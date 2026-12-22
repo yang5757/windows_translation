@@ -27,6 +27,17 @@ public sealed class RapidOcrOnnxEngine : IOcrEngine, IDisposable
 
     public OcrEngineKind Kind => OcrEngineKind.RapidOcrOnnx;
 
+    public bool IsLatinOnlyModel
+    {
+        get
+        {
+            var located = RapidOcrModelLocator.Locate(_customModelDirectory);
+            if (!located.IsComplete) return false;
+            var recName = Path.GetFileName(located.RecPath);
+            return recName.Contains("latin", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     public bool IsAvailable
     {
         get
@@ -162,6 +173,16 @@ public sealed class RapidOcrOnnxEngine : IOcrEngine, IDisposable
             }
 
             var confidence = ComputeConfidence(block);
+            if (confidence < 0.62f)
+            {
+                continue;
+            }
+
+            if (text.Length == 1 && !char.IsLetterOrDigit(text[0]))
+            {
+                continue;
+            }
+
             lines.Add(new CoreOcrLine(text, bounds, confidence));
         }
 

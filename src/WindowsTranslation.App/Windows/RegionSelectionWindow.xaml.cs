@@ -23,6 +23,7 @@ public partial class RegionSelectionWindow : Window
         Height = SystemParameters.VirtualScreenHeight;
 
         Loaded += OnLoaded;
+        LostMouseCapture += OnLostMouseCapture;
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -30,8 +31,18 @@ public partial class RegionSelectionWindow : Window
         Win32Interop.TryExcludeFromCapture(this);
         FullScreenGeometry.Rect = new Rect(0, 0, ActualWidth, ActualHeight);
         Canvas.SetLeft(HintBanner, Math.Max(20, (ActualWidth - 360) / 2.0));
+        Topmost = true;
         Activate();
         Focus();
+        Keyboard.Focus(this);
+    }
+
+    private void OnLostMouseCapture(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (_isSelecting)
+        {
+            _isSelecting = false;
+        }
     }
 
     private void OnWindowKeyDown(object sender, System.Windows.Input.KeyEventArgs e)

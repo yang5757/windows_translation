@@ -107,4 +107,15 @@ public sealed class CorePipelineTests
         Assert.Equal(400, dip.Width, 3);
         Assert.Equal(300, dip.Height, 3);
     }
+
+    [Fact]
+    public void ShouldSkipTranslation_SkipsAlreadyChineseAndPureNumbers_TranslatesEnglish()
+    {
+        Assert.True(TranslationPipeline.ShouldSkipTranslation("百词斩爱阅读", "简体中文"));
+        Assert.True(TranslationPipeline.ShouldSkipTranslation("85年，41岁，已经没有人喜欢我了", "简体中文"));
+        Assert.True(TranslationPipeline.ShouldSkipTranslation("12/15", "简体中文"));
+        Assert.True(TranslationPipeline.ShouldSkipTranslation("G", "简体中文"));
+        Assert.False(TranslationPipeline.ShouldSkipTranslation("Ways to make money with AI in 2027", "简体中文"));
+        Assert.False(TranslationPipeline.ShouldSkipTranslation("Three years ago, an agency needed a designer.", "简体中文"));
+    }
 }

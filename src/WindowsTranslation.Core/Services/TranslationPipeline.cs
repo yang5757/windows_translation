@@ -68,6 +68,13 @@ public sealed class TranslationPipeline
 
         foreach (var block in translatableBlocks)
         {
+            if (ShouldSkipTranslation(block.SourceText, settings.DeepSeek.TargetLanguage))
+            {
+                translations[block.Id] = (block.SourceText, true, null);
+                cacheHits++;
+                continue;
+            }
+
             var key = ITranslationCache.BuildKey(
                 block.SourceText,
                 settings.DeepSeek.TargetLanguage,
@@ -194,6 +201,71 @@ public sealed class TranslationPipeline
             cacheHits,
             apiCalls,
             warningText);
+    }
+
+    public static bool ShouldSkipTranslation(string text, string targetLanguage)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return true;
+        }
+
+        var trimmed = text.Trim();
+        var cjkLetters = 0;
+        var latinLetters = 0;
+        var otherLetters = 0;
+
+        foreach (var ch in trimmed)
+        {
+            if (ch is >= '\u4E00' and <= '\u9FFF' or >= '\u3400' and <= '\u4DBF')
+            {
+                cjkLetters++;
+            }
+            else if (ch is >= 'A' and <= 'Z' or >= 'a' and <= 'z')
+            {
+                latinLetters++;
+            }
+            else if (char.IsLetter(ch))
+            {
+                otherLetters++;
+            }
+        }
+
+        var totalLetters = cjkLetters + latinLetters + otherLetters;
+        if (totalLetters == 0)
+        {
+            return true;
+        }
+
+        var target = targetLanguage?.Trim() ?? string.Empty;
+        var targetIsChinese = target.Contains("中文", StringComparison.OrdinalIgnoreCase)
+            || target.Contains("汉语", StringComparison.OrdinalIgnoreCase)
+            || target.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+
+        if (targetIsChinese)
+        {
+            if (cjkLetters == 0 && otherLetters == 0 && latinLetters <= 1 && trimmed.Length <= 3)
+            {
+                return true;
+            }
+
+            if (cjkLetters >= 2 && (double)cjkLetters / totalLetters >= 0.45 && latinLetters < 16)
+            {
+                return true;
+            }
+        }
+
+        var targetIsEnglish = target.Contains("English", StringComparison.OrdinalIgnoreCase)
+            || target.Contains("英文", StringComparison.OrdinalIgnoreCase)
+            || target.Contains("英语", StringComparison.OrdinalIgnoreCase)
+            || target.StartsWith("en", StringComparison.OrdinalIgnoreCase);
+
+        if (targetIsEnglish && cjkLetters == 0 && otherLetters == 0 && latinLetters > 0)
+        {
+            return true;
+        }
+
+        return false;
     }
 
     public static IReadOnlyList<IReadOnlyList<TranslationBatchItem>> BuildBatches(

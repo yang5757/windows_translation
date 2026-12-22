@@ -41,6 +41,23 @@ public sealed class FallbackOcrEngine : IOcrEngine
 
         try
         {
+            if (_primary is RapidOcrOnnxEngine { IsLatinOnlyModel: true } && _fallback.IsAvailable)
+            {
+                var primaryTask = _primary.RecognizeAsync(pngBytes, ct);
+                var fallbackTask = TryRunWinRtGuardAsync(pngBytes, ct);
+                await Task.WhenAll((Task)primaryTask, (Task)fallbackTask).ConfigureAwait(false);
+
+                var primaryResult = await primaryTask.ConfigureAwait(false);
+                var winRtResult = await fallbackTask.ConfigureAwait(false);
+                if (winRtResult is not null && winRtResult.Lines.Count > 0)
+                {
+                    var merged = MergeLatinRapidWithWinRtCjk(primaryResult.Lines, winRtResult.Lines);
+                    return primaryResult with { Lines = merged };
+                }
+
+                return primaryResult;
+            }
+
             return await _primary.RecognizeAsync(pngBytes, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -55,6 +72,107 @@ public sealed class FallbackOcrEngine : IOcrEngine
                 fallbackResult.Warning);
             return fallbackResult with { Warning = warning };
         }
+    }
+
+    private async Task<OcrResult?> TryRunWinRtGuardAsync(byte[] pngBytes, CancellationToken ct)
+    {
+        try
+        {
+            return await _fallback.RecognizeAsync(pngBytes, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static IReadOnlyList<OcrLine> MergeLatinRapidWithWinRtCjk(
+        IReadOnlyList<OcrLine> rapidLines,
+        IReadOnlyList<OcrLine> winRtLines)
+    {
+        var cjkWinRtLines = winRtLines.Where(l => ContainsSignificantCjk(l.Text)).ToList();
+        if (cjkWinRtLines.Count == 0)
+        {
+            return rapidLines;
+        }
+
+        var merged = new List<OcrLine>(rapidLines.Count + cjkWinRtLines.Count);
+        var usedWinRt = new HashSet<int>();
+
+        foreach (var rLine in rapidLines)
+        {
+            var matchedAnyCjk = false;
+            for (var i = 0; i < cjkWinRtLines.Count; i++)
+            {
+                if (BoxesOverlapSignificantly(rLine.Bounds, cjkWinRtLines[i].Bounds))
+                {
+                    matchedAnyCjk = true;
+                    if (usedWinRt.Add(i))
+                    {
+                        merged.Add(cjkWinRtLines[i]);
+                    }
+                }
+            }
+
+            if (!matchedAnyCjk)
+            {
+                merged.Add(rLine);
+            }
+        }
+
+        for (var i = 0; i < cjkWinRtLines.Count; i++)
+        {
+            if (usedWinRt.Add(i))
+            {
+                merged.Add(cjkWinRtLines[i]);
+            }
+        }
+
+        merged.Sort(static (a, b) =>
+        {
+            var yDiff = a.Bounds.Y.CompareTo(b.Bounds.Y);
+            return yDiff != 0 ? yDiff : a.Bounds.X.CompareTo(b.Bounds.X);
+        });
+        return merged;
+    }
+
+    private static bool ContainsSignificantCjk(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var cjk = 0;
+        var nonSpace = 0;
+        foreach (var ch in text)
+        {
+            if (char.IsWhiteSpace(ch)) continue;
+            nonSpace++;
+            if (IsCjkChar(ch)) cjk++;
+        }
+
+        return cjk >= 2 || (cjk == 1 && nonSpace <= 2);
+    }
+
+    private static bool IsCjkChar(char ch) =>
+        (ch >= 0x4E00 && ch <= 0x9FFF)
+        || (ch >= 0x3400 && ch <= 0x4DBF)
+        || (ch >= 0x3040 && ch <= 0x30FF)
+        || (ch >= 0xAC00 && ch <= 0xD7AF);
+
+    private static bool BoxesOverlapSignificantly(PixelRect a, PixelRect b)
+    {
+        var inter = a.Intersect(b);
+        if (inter.IsEmpty)
+        {
+            var expandedA = new PixelRect(a.X - 4, a.Y - 4, a.Width + 8, a.Height + 8);
+            inter = expandedA.Intersect(b);
+            if (inter.IsEmpty) return false;
+        }
+
+        var minArea = Math.Min(a.Area, b.Area);
+        return minArea > 0 && (double)inter.Area / minArea >= 0.25;
     }
 
     private static string CombineWarnings(string first, string? second) =>

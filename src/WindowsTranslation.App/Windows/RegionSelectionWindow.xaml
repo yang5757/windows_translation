@@ -10,6 +10,7 @@
         Cursor="Cross"
         KeyDown="OnWindowKeyDown">
     <Grid x:Name="RootGrid"
+          Background="#01000000"
           MouseLeftButtonDown="OnMouseLeftButtonDown"
           MouseMove="OnMouseMove"
           MouseLeftButtonUp="OnMouseLeftButtonUp"
