@@ -8,7 +8,7 @@
         Topmost="True"
         ShowInTaskbar="False"
         ResizeMode="NoResize"
-        KeyDown="OnWindowKeyDown">
+        PreviewKeyDown="OnWindowKeyDown" PreviewKeyUp="OnWindowKeyUp">
     <Grid x:Name="RootGrid">
         <!-- Mode 1: In-Place Overlay Layer -->
         <Grid x:Name="InPlaceLayer" Visibility="Visible">
@@ -74,19 +74,27 @@
                         CornerRadius="12,12,0,0"
                         BorderThickness="0,0,0,1"
                         MouseLeftButtonDown="OnReaderHeaderMouseDown">
+                    <Border.Resources>
+                        <Style x:Key="ReaderButtonStyle" TargetType="Button" BasedOn="{StaticResource ToolbarButtonStyle}">
+                            <Setter Property="Foreground" Value="{Binding Foreground, ElementName=ReaderTitleText}" />
+                            <Setter Property="Margin" Value="0,0,3,4" />
+                            <Setter Property="Padding" Value="8,5" />
+                        </Style>
+                    </Border.Resources>
                     <StackPanel>
                         <DockPanel LastChildFill="True">
                             <Button DockPanel.Dock="Right"
-                                    Style="{StaticResource ToolbarButtonStyle}"
+                                    Style="{StaticResource ReaderButtonStyle}"
                                     Content="✕"
                                     Padding="8,3"
                                     FontSize="12"
                                     ToolTip="隐藏覆盖层 (Esc)"
                                     Click="OnHideOverlayClick" />
+                            <Button DockPanel.Dock="Right" Style="{StaticResource ReaderButtonStyle}" Content="原位覆盖" Click="OnSwitchToInPlaceClick" />
                             <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
                                 <TextBlock x:Name="ReaderTitleText"
                                            FontFamily="Microsoft YaHei UI"
-                                           FontSize="13.5"
+                                           FontSize="16"
                                            FontWeight="SemiBold"
                                            TextTrimming="CharacterEllipsis" />
                                 <TextBlock x:Name="ReaderStatsText"
@@ -97,46 +105,31 @@
                             </StackPanel>
                         </DockPanel>
 
-                        <WrapPanel Margin="0,7,0,0" VerticalAlignment="Center">
-                            <TextBox x:Name="ReaderSearchBox"
-                                     Width="118"
-                                     Height="25"
-                                     Padding="7,2"
-                                     Margin="0,0,6,0"
-                                     VerticalContentAlignment="Center"
-                                     FontFamily="Microsoft YaHei UI"
-                                     FontSize="11.5"
-                                     ToolTip="搜索原文或译文"
-                                     TextChanged="OnReaderSearchChanged" />
-
-                            <Button Style="{StaticResource ToolbarPrimaryButtonStyle}"
-                                    Content="▶ 朗读全文"
-                                    Padding="9,3"
-                                    FontSize="11.5"
-                                    Margin="0,0,4,0"
-                                    Click="OnReaderPlayAllClick" />
-
-                            <Button x:Name="LayoutStyleButton"
-                                    Style="{StaticResource ToolbarButtonStyle}"
-                                    Content="上下对照"
-                                    Padding="8,3"
-                                    FontSize="11.5"
-                                    Margin="0,0,4,0"
-                                    ToolTip="切换上下对照 / 左右对照"
-                                    Click="OnToggleReaderLayoutClick" />
-
-                            <Button Style="{StaticResource ToolbarButtonStyle}"
-                                    Content="复制译文"
-                                    Padding="8,3"
-                                    FontSize="11.5"
-                                    Margin="0,0,4,0"
-                                    Click="OnCopyAllTranslationsClick" />
-
-                            <Button Style="{StaticResource ToolbarButtonStyle}"
-                                    Content="原位覆层"
-                                    Padding="8,3"
-                                    FontSize="11.5"
-                                    Click="OnSwitchToInPlaceClick" />
+                        <WrapPanel Margin="0,9,0,0">
+                            <Border BorderThickness="1" BorderBrush="{Binding BorderBrush, ElementName=ReaderSearchBox}"
+                                    Background="{Binding Background, ElementName=ReaderSearchBox}" CornerRadius="6" Margin="0,0,6,4">
+                                <StackPanel Orientation="Horizontal">
+                                    <Grid>
+                                        <TextBox x:Name="ReaderSearchBox" Width="135" Height="28" Padding="8,2" BorderThickness="0"
+                                                 VerticalContentAlignment="Center" FontFamily="Microsoft YaHei UI" FontSize="12"
+                                                 ToolTip="搜索原文或译文 (Ctrl+F)" AutomationProperties.Name="文内搜索" TextChanged="OnReaderSearchChanged" />
+                                        <TextBlock x:Name="SearchHint" Text="搜索正文   Ctrl+F" Foreground="#798BA6" IsHitTestVisible="False"
+                                                   VerticalAlignment="Center" Margin="9,0,0,0" />
+                                    </Grid>
+                                    <StackPanel x:Name="SearchTools" Orientation="Horizontal" Visibility="Collapsed">
+                                        <TextBlock x:Name="SearchCount" Foreground="{Binding Foreground, ElementName=ReaderTitleText}" FontSize="11" VerticalAlignment="Center" />
+                                        <Button Style="{StaticResource ReaderButtonStyle}" Content="↑" Padding="5,3" ToolTip="上一处 (Shift+Enter)" Click="OnPreviousMatch" />
+                                        <Button Style="{StaticResource ReaderButtonStyle}" Content="↓" Padding="5,3" ToolTip="下一处 (Enter)" Click="OnNextMatch" />
+                                        <Button Style="{StaticResource ReaderButtonStyle}" Content="×" Padding="5,3" ToolTip="清空搜索" Click="OnClearSearch" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                            <Button Style="{StaticResource ToolbarPrimaryButtonStyle}" Content="▶ 朗读全文" Click="OnReaderPlayAllClick" Margin="0,0,6,4" />
+                            <Button x:Name="LayoutStyleButton" Style="{StaticResource ReaderButtonStyle}" Content="上下对照" ToolTip="切换上下、左右、仅译文" Click="OnToggleReaderLayoutClick" />
+                            <Button x:Name="ReadingOptions" Style="{StaticResource ReaderButtonStyle}" Content="Aa 排版" ToolTip="字号、行距、宽度与主题" Click="OnReadingOptions" />
+                            <Button x:Name="ScrollButton" Style="{StaticResource ReaderButtonStyle}" Content="自动滚动" Click="OnToggleScroll" />
+                            <Button Style="{StaticResource ReaderButtonStyle}" Content="复制译文" Click="OnCopyAllTranslationsClick" />
+                            <Button Style="{StaticResource ReaderButtonStyle}" Content="导出" Click="OnExport" />
                         </WrapPanel>
                     </StackPanel>
                 </Border>

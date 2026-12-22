@@ -1,0 +1,59 @@
+<Window x:Class="WindowsTranslation.App.Windows.WindowPickerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="选择翻译窗口" Width="780" Height="475" MinWidth="620" MinHeight="360"
+        ShowInTaskbar="False" WindowStartupLocation="CenterScreen" Background="#F4F7FB"
+        FontFamily="Microsoft YaHei UI" FontSize="13" Foreground="#14243C" PreviewKeyDown="OnPickerKey">
+    <Grid Margin="22,18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <DockPanel Margin="0,0,0,14">
+            <TextBlock x:Name="CountText" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#516784" />
+            <TextBlock Text="选择要翻译的窗口" FontWeight="SemiBold" FontSize="19" />
+        </DockPanel>
+        <Grid Grid.Row="1" Margin="0,0,0,14">
+            <TextBox x:Name="Query" AutomationProperties.Name="搜索标题或应用" Height="38" Padding="12,0" VerticalContentAlignment="Center"
+                     BorderBrush="#C9D7EB" TextChanged="OnQueryChanged" />
+            <TextBlock x:Name="Hint" IsHitTestVisible="False" Text="输入窗口标题或应用名" Margin="13,0" VerticalAlignment="Center" Foreground="#667D98" />
+        </Grid>
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="1.4*" /><ColumnDefinition /></Grid.ColumnDefinitions>
+            <ListBox x:Name="Results" ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch"
+                     Background="White" BorderBrush="#DBE4F0" Padding="4" SelectionChanged="OnSelected"
+                     MouseDoubleClick="OnDoubleClick" AutomationProperties.Name="可见窗口">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <DockPanel Margin="6,7" ToolTip="{Binding Window.Title}">
+                            <Image Source="{Binding Icon}" Width="24" Height="24" Margin="0,0,12,0" />
+                            <TextBlock Text="{Binding Badge}" DockPanel.Dock="Right" Foreground="#265FC6" Margin="6,0,0,0" VerticalAlignment="Center" />
+                            <StackPanel>
+                                <TextBlock Text="{Binding Window.Title}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" />
+                                <TextBlock Text="{Binding Subtitle}" FontSize="11.5" Foreground="#526882" Margin="0,3,0,0" />
+                            </StackPanel>
+                        </DockPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+            <TextBlock x:Name="Empty" Text="没有匹配的窗口，请检查应用是否已最小化" TextWrapping="Wrap" HorizontalAlignment="Center"
+                       VerticalAlignment="Center" Foreground="#526882" Margin="14" IsHitTestVisible="False" />
+            <Border Grid.Column="1" Margin="14,0,0,0" Padding="14" Background="White" BorderBrush="#DBE4F0" BorderThickness="1" CornerRadius="10">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" Text="窗口预览" FontWeight="SemiBold" Margin="0,0,0,10" />
+                    <Button x:Name="Star" DockPanel.Dock="Bottom" Margin="0,12,0,0" Click="OnFavorite" Style="{StaticResource DialogSecondaryButtonStyle}" />
+                    <Border x:Name="PreviewBox" Background="#EAF0F8" CornerRadius="5" SizeChanged="OnPreviewSizeChanged">
+                        <TextBlock x:Name="PreviewHint" Text="暂无预览" Foreground="#526882" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </DockPanel>
+            </Border>
+        </Grid>
+        <DockPanel Grid.Row="3" Margin="0,16,0,0">
+            <Button DockPanel.Dock="Right" x:Name="Accept" Content="翻译所选窗口" IsDefault="True" Click="OnAccept" Style="{StaticResource DialogPrimaryButtonStyle}" />
+            <Button DockPanel.Dock="Right" Content="取消" IsCancel="True" Style="{StaticResource DialogSecondaryButtonStyle}" Margin="0,0,12,0" />
+            <TextBlock Text="↑ ↓  选择窗口    Enter  翻译    Esc  取消" VerticalAlignment="Center" Foreground="#526882" />
+        </DockPanel>
+    </Grid>
+</Window>

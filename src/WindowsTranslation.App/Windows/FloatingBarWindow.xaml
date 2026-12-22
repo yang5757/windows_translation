@@ -1,188 +1,135 @@
 <Window x:Class="WindowsTranslation.App.Windows.FloatingBarWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Windows 翻译悬浮工具条"
-        WindowStyle="None"
-        AllowsTransparency="True"
-        Background="Transparent"
-        Topmost="True"
-        ShowInTaskbar="False"
-        SizeToContent="WidthAndHeight"
-        ResizeMode="NoResize">
-    <Border Margin="8"
-            Background="{StaticResource SurfaceDarkBrush}"
-            BorderBrush="{StaticResource BorderDarkBrush}"
-            BorderThickness="1"
-            CornerRadius="12"
+        Title="窗口翻译" WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        Topmost="True" ShowInTaskbar="False" SizeToContent="WidthAndHeight" ResizeMode="NoResize"
+        FontFamily="Microsoft YaHei UI" UseLayoutRounding="True">
+    <Window.Resources>
+        <Style TargetType="Button" BasedOn="{StaticResource ToolbarButtonStyle}" />
+        <Style TargetType="ToggleButton" BasedOn="{StaticResource ToolbarToggleStyle}" />
+        <Style TargetType="ComboBox">
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Margin" Value="5,0" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="#EEF5FF" />
+            <Setter Property="ItemContainerStyle">
+                <Setter.Value>
+                    <Style TargetType="ComboBoxItem">
+                        <Setter Property="Padding" Value="10,6" />
+                        <Setter Property="Foreground" Value="#192A42" />
+                    </Style>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton Style="{x:Null}" Focusable="False" ClickMode="Press"
+                                          IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="Face" CornerRadius="7" Background="#283751" BorderBrush="#40516B" BorderThickness="1" />
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Face" Property="Background" Value="#354B70" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <TextBlock Text="{TemplateBinding Text}" Margin="9,0,20,0" VerticalAlignment="Center" IsHitTestVisible="False" TextTrimming="CharacterEllipsis" />
+                            <Path Data="M 0,0 L 3,3 L 6,0" Stroke="#BED0E9" StrokeThickness="1.5" IsHitTestVisible="False"
+                                  HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0" />
+                            <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" IsOpen="{TemplateBinding IsDropDownOpen}" VerticalOffset="4">
+                                <Border Background="White" CornerRadius="8" Padding="4" BorderBrush="#BCD0EA" BorderThickness="1"
+                                        MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
+                                    <ItemsPresenter />
+                                </Border>
+                            </Popup>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+    <Border Margin="8" Background="#FC172033" BorderBrush="#3F4F67" BorderThickness="1" CornerRadius="14"
             MouseLeftButtonDown="OnDragAreaMouseLeftButtonDown">
         <Border.Effect>
-            <DropShadowEffect BlurRadius="16" ShadowDepth="4" Opacity="0.38" Color="#000000" />
+            <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.32" Color="#0B1221" />
         </Border.Effect>
-
-        <StackPanel Margin="10,7">
-            <!-- Primary action bar -->
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <!-- Drag grip + status indicator -->
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0" Cursor="SizeAll"
-                            ToolTip="按住拖动悬浮条">
-                    <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="{StaticResource SuccessBrush}" Margin="2,0,6,0" />
-                    <TextBlock Text="译" FontFamily="Microsoft YaHei UI" FontSize="13" FontWeight="Bold"
-                               Foreground="#93C5FD" VerticalAlignment="Center" />
+        <StackPanel Margin="9,8">
+            <DockPanel LastChildFill="True">
+                <StackPanel Orientation="Horizontal" Cursor="SizeAll" ToolTip="拖动悬浮条">
+                    <Border Width="30" Height="30" CornerRadius="9" Background="#273E64">
+                        <TextBlock Text="译" FontWeight="Bold" Foreground="#BAD8FF" FontSize="16"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <Ellipse x:Name="StatusDot" Width="7" Height="7" Fill="{StaticResource SuccessBrush}" Margin="6,0" />
                 </StackPanel>
-
-                <!-- Translate whole window + window picker -->
-                <Button x:Name="TranslateWindowButton"
-                        Style="{StaticResource ToolbarPrimaryButtonStyle}"
-                        Content="整窗翻译"
-                        ToolTip="翻译当前活动窗口或选定窗口"
-                        Click="OnTranslateWindowClick" />
-
-                <Button x:Name="WindowPickerButton"
-                        Style="{StaticResource ToolbarButtonStyle}"
-                        Content="▾"
-                        Padding="6,5"
-                        Margin="1,0,4,0"
-                        ToolTip="选择指定目标窗口"
-                        Click="OnWindowPickerClick" />
-
-                <Button x:Name="TranslateRegionButton"
-                        Style="{StaticResource ToolbarButtonStyle}"
-                        Content="框选翻译"
-                        ToolTip="框选屏幕任意区域进行翻译"
-                        Click="OnTranslateRegionClick" />
-
-                <Button x:Name="StopTranslationButton"
-                        Style="{StaticResource ToolbarButtonStyle}"
-                        Content="⏹ 停止"
-                        Foreground="#FCA5A5"
-                        ToolTip="立即停止/暂停翻译、关闭自动跟随并隐藏覆盖层"
-                        Click="OnCancelTaskClick" />
-
-                <ComboBox x:Name="TargetLanguageCombo"
-                          Width="72"
-                          Margin="4,0,2,0"
-                          Foreground="#111827"
-                          FontFamily="Microsoft YaHei UI"
-                          FontSize="11.5"
-                          VerticalContentAlignment="Center"
-                          ToolTip="快速切换目标翻译语言（支持外译中 / 中译英）"
-                          SelectionChanged="OnTargetLanguageChanged">
-                    <ComboBoxItem Content="→ 中文" Tag="简体中文" />
-                    <ComboBoxItem Content="→ 英文" Tag="English" />
-                    <ComboBoxItem Content="→ 日文" Tag="日本語" />
-                </ComboBox>
-
-                <Border Width="1" Height="18" Background="#2EFFFFFF" Margin="6,0" />
-
-                <!-- Mode switch -->
-                <Border Background="#20FFFFFF" CornerRadius="7" Padding="2">
-                    <StackPanel Orientation="Horizontal">
-                        <ToggleButton x:Name="InPlaceModeToggle"
-                                      Style="{StaticResource ToolbarToggleStyle}"
-                                      Content="原位覆盖"
-                                      IsChecked="True"
-                                      Padding="8,4"
-                                      Margin="0"
-                                      Click="OnInPlaceModeClick" />
-                        <ToggleButton x:Name="BilingualModeToggle"
-                                      Style="{StaticResource ToolbarToggleStyle}"
-                                      Content="双语阅读"
-                                      Padding="8,4"
-                                      Margin="2,0,0,0"
-                                      Click="OnBilingualModeClick" />
+                <WrapPanel x:Name="MainActions" MaxWidth="670">
+                    <Button x:Name="TranslateWindowButton" Style="{StaticResource ToolbarPrimaryButtonStyle}"
+                            Content="整窗翻译" ToolTip="翻译当前活动窗口" Click="OnTranslateWindowClick" />
+                    <Button x:Name="WindowPickerButton" Content="▾" Padding="6,5" Margin="0,0,4,0"
+                            ToolTip="搜索并选择窗口" AutomationProperties.Name="选择窗口" Click="OnWindowPickerClick" />
+                    <Button x:Name="TranslateRegionButton" Content="框选" ToolTip="框选翻译" Click="OnTranslateRegionClick" />
+                    <Button x:Name="StopTranslationButton" Content="■ 停止" Foreground="#FDA4AF"
+                            ToolTip="停止翻译、跟随和朗读" Click="OnCancelTaskClick" />
+                    <ComboBox x:Name="TargetLanguageCombo" MinWidth="78" MaxWidth="120" SelectionChanged="OnTargetLanguageChanged"
+                              AutomationProperties.Name="目标语言">
+                        <ComboBoxItem Content="→ 中文" Tag="简体中文" />
+                        <ComboBoxItem Content="→ 英文" Tag="English" />
+                        <ComboBoxItem Content="→ 日文" Tag="日本語" />
+                    </ComboBox>
+                    <Border Background="#0D1628" Padding="2" CornerRadius="8" Margin="4,0">
+                        <StackPanel Orientation="Horizontal">
+                            <ToggleButton x:Name="InPlaceModeToggle" Content="原位" IsChecked="True" Margin="0" Padding="9,4"
+                                          ToolTip="原位覆盖，按住空格查看原文" Click="OnInPlaceModeClick" />
+                            <ToggleButton x:Name="BilingualModeToggle" Content="阅读" Margin="1,0,0,0" Padding="9,4"
+                                          ToolTip="双语阅读" Click="OnBilingualModeClick" />
+                        </StackPanel>
+                    </Border>
+                    <StackPanel x:Name="PinnedActions" Orientation="Horizontal">
+                        <Button x:Name="TtsPlayPauseButton" Content="▶ 朗读" ToolTip="朗读全文或暂停" Click="OnTtsPlayPauseClick" />
                     </StackPanel>
-                </Border>
-
-                <Border Width="1" Height="18" Background="#2EFFFFFF" Margin="6,0" />
-
-                <!-- Visibility, AutoFollow, ClickThrough -->
-                <ToggleButton x:Name="VisibilityToggle"
-                              Style="{StaticResource ToolbarToggleStyle}"
-                              Content="显示"
-                              IsChecked="True"
-                              ToolTip="显示或隐藏翻译覆盖层"
-                              Click="OnVisibilityToggleClick" />
-
-                <ToggleButton x:Name="AutoFollowToggle"
-                              Style="{StaticResource ToolbarToggleStyle}"
-                              Content="跟随"
-                              ToolTip="目标窗口内容变化时自动防抖重译"
-                              Click="OnAutoFollowToggleClick" />
-
-                <ToggleButton x:Name="ClickThroughToggle"
-                              Style="{StaticResource ToolbarToggleStyle}"
-                              Content="穿透"
-                              ToolTip="原位覆盖模式下允许鼠标穿透操作底层窗口"
-                              Click="OnClickThroughToggleClick" />
-
-                <Border Width="1" Height="18" Background="#2EFFFFFF" Margin="6,0" />
-
-                <!-- TTS controls -->
-                <Button x:Name="TtsPrevButton"
-                        Style="{StaticResource ToolbarButtonStyle}"
-                        Content="⏮"
-                        Padding="6,5"
-                        ToolTip="朗读上一段"
-                        Click="OnTtsPrevClick" />
-
-                <Button x:Name="TtsPlayPauseButton"
-                        Style="{StaticResource ToolbarButtonStyle}"
-                        Content="▶ 朗读"
-                        ToolTip="朗读全文 / 暂停 / 继续"
-                        Click="OnTtsPlayPauseClick" />
-
-                <Button x:Name="TtsNextButton"
-                        Style="{StaticResource ToolbarButtonStyle}"
-                        Content="⏭"
-                        Padding="6,5"
-                        ToolTip="朗读下一段"
-                        Click="OnTtsNextClick" />
-
-                <Button x:Name="TtsStopButton"
-                        Style="{StaticResource ToolbarButtonStyle}"
-                        Content="■"
-                        Padding="6,5"
-                        ToolTip="停止朗读"
-                        Click="OnTtsStopClick" />
-
-                <ComboBox x:Name="TtsContentModeCombo"
-                          Width="64"
-                          Margin="4,0,2,0"
-                          Foreground="#111827"
-                          FontFamily="Microsoft YaHei UI"
-                          FontSize="11"
-                          VerticalContentAlignment="Center"
-                          ToolTip="朗读内容模式"
-                          SelectionChanged="OnTtsContentModeChanged">
-                    <ComboBoxItem Content="译文" Tag="TranslatedText" />
-                    <ComboBoxItem Content="原文" Tag="SourceText" />
-                    <ComboBoxItem Content="双语" Tag="Bilingual" />
-                </ComboBox>
-
-                <Border Width="1" Height="18" Background="#2EFFFFFF" Margin="6,0" />
-
-                <Button x:Name="SettingsButton"
-                        Style="{StaticResource ToolbarButtonStyle}"
-                        Content="设置"
-                        ToolTip="打开设置中心"
-                        Click="OnSettingsClick" />
-
-                <Button x:Name="HideBarButton"
-                        Style="{StaticResource ToolbarButtonStyle}"
-                        Content="—"
-                        Padding="7,5"
-                        ToolTip="隐藏到系统托盘"
-                        Click="OnHideBarClick" />
-            </StackPanel>
-
+                    <Button x:Name="SettingsButton" Content="设置" ToolTip="打开设置中心" Click="OnSettingsClick" />
+                    <ToggleButton x:Name="ExpandToggle" Content="•••" Padding="8,4" Click="OnExpandClick"
+                                  ToolTip="展开或收起跟随、穿透及朗读控制" AutomationProperties.Name="更多工具" />
+                </WrapPanel>
+            </DockPanel>
+            <Border x:Name="ExtraPanel" BorderBrush="#314259" BorderThickness="0,1,0,0" Margin="2,8,2,0" Padding="0,7,0,0" Visibility="Collapsed">
+                <DockPanel>
+                    <Button x:Name="HideBarButton" DockPanel.Dock="Right" Content="收至托盘" Foreground="#B4C7E6" Click="OnHideBarClick" />
+                    <WrapPanel>
+                        <StackPanel x:Name="ExtraActions" Orientation="Horizontal">
+                            <ToggleButton x:Name="VisibilityToggle" Content="已隐藏" ToolTip="显示或隐藏翻译覆盖层" Click="OnVisibilityToggleClick" />
+                        </StackPanel>
+                        <ToggleButton x:Name="AutoFollowToggle" Content="跟随" Click="OnAutoFollowToggleClick" />
+                        <ToggleButton x:Name="ClickThroughToggle" Content="穿透" ToolTip="允许操作下方原窗口" Click="OnClickThroughToggleClick" />
+                        <Border Width="1" Height="18" Background="#44536A" Margin="8,0" />
+                        <Button x:Name="TtsPrevButton" Content="上一段" Click="OnTtsPrevClick" />
+                        <Button x:Name="TtsNextButton" Content="下一段" Click="OnTtsNextClick" />
+                        <Button x:Name="TtsStopButton" Content="停止朗读" Click="OnTtsStopClick" />
+                        <ComboBox x:Name="TtsContentModeCombo" Width="70" SelectionChanged="OnTtsContentModeChanged" AutomationProperties.Name="朗读内容">
+                            <ComboBoxItem Content="译文" Tag="TranslatedText" />
+                            <ComboBoxItem Content="原文" Tag="SourceText" />
+                            <ComboBoxItem Content="双语" Tag="Bilingual" />
+                        </ComboBox>
+                    </WrapPanel>
+                </DockPanel>
+            </Border>
             <!-- Collapsible status / progress strip -->
             <Border x:Name="StatusStrip"
                     Margin="0,6,0,0"
                     Padding="8,5"
-                    Background="#1FFFFFFF"
+                    Background="#0F192A"
                     CornerRadius="6"
                     Visibility="Collapsed">
                 <DockPanel LastChildFill="True">
+                    <Button x:Name="RetranslateButton" DockPanel.Dock="Right" Style="{StaticResource ToolbarButtonStyle}"
+                            Content="强制重译" Padding="7,2" FontSize="11" Visibility="Collapsed"
+                            ToolTip="按当前目标语言重新翻译上次截图，忽略缓存和同语种判断，可能产生 API 费用"
+                            Click="OnRetranslateClick" />
                     <Button x:Name="CancelTaskButton"
                             DockPanel.Dock="Right"
                             Style="{StaticResource ToolbarButtonStyle}"
@@ -204,6 +151,9 @@
                                  Visibility="Collapsed" />
 
                     <TextBlock x:Name="StatusText"
+                               MaxWidth="430"
+                               HorizontalAlignment="Left"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                                Foreground="#E5E7EB"
                                FontFamily="Microsoft YaHei UI"
                                FontSize="11.5"

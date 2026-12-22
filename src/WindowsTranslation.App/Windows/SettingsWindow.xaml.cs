@@ -12,6 +12,7 @@ namespace WindowsTranslation.App.Windows;
 
 public partial class SettingsWindow : Window
 {
+    private readonly ISettingsStore _settingsStore;
     private readonly ITranslationProvider _translationProvider;
     private readonly ITranslationCache _translationCache;
     private readonly ITtsProvider _ttsProvider;
@@ -19,16 +20,23 @@ public partial class SettingsWindow : Window
     private readonly IReadOnlyList<TtsVoicePreset> _voicePresets;
 
     public AppSettings ResultSettings { get; private set; }
+    public bool StartRegionAfterSave { get; private set; }
 
     public SettingsWindow(
         AppSettings currentSettings,
-        string settingsFilePath,
+        ISettingsStore settingsStore,
         ITranslationProvider translationProvider,
         ITranslationCache translationCache,
         ITtsProvider ttsProvider,
         IOcrEngineFactory ocrEngineFactory)
     {
         InitializeComponent();
+        MaxHeight = SystemParameters.WorkArea.Height;
+        if (string.IsNullOrWhiteSpace(currentSettings.DeepSeek.ApiKey))
+        {
+            WelcomeTitle.Text = "开始第一次翻译";
+            TranslationTab.Header = "快速开始";
+        }
 
         _translationProvider = translationProvider;
         _translationCache = translationCache;
@@ -37,7 +45,8 @@ public partial class SettingsWindow : Window
         ResultSettings = currentSettings.Clone();
         _voicePresets = SafeGetPresets();
 
-        SettingsPathText.Text = $"配置文件（敏感密钥已由 DPAPI 加密）：{settingsFilePath}";
+        _settingsStore = settingsStore;
+        SettingsPathText.Text = $"配置文件（敏感密钥已由 DPAPI 加密）：{settingsStore.SettingsFilePath}";
         PopulateVoicePresets();
         BindSettingsToUi(ResultSettings);
         RefreshCacheCount();
@@ -84,6 +93,7 @@ public partial class SettingsWindow : Window
 
         // Doubao TTS
         TtsEndpointBox.Text = s.DoubaoTts.Endpoint;
+        TtsAdvanced.IsExpanded = s.DoubaoTts.AuthMode != DoubaoAuthMode.ApiKeyV3;
         SelectComboByTag(TtsAuthModeCombo, s.DoubaoTts.AuthMode.ToString());
         TtsApiKeyPasswordBox.Password = s.DoubaoTts.ApiKey;
         TtsApiKeyPlainBox.Text = s.DoubaoTts.ApiKey;
@@ -111,6 +121,12 @@ public partial class SettingsWindow : Window
         OverlayDebounceSlider.Value = Math.Clamp(s.Overlay.AutoFollowDebounceMs, 250, 5000);
         OverlayOpacitySlider.Value = Math.Clamp(s.Overlay.OverlayOpacity, 0.4, 1.0);
         OverlayFontCombo.Text = s.Overlay.ReaderFontFamily;
+        BarExpanded.IsChecked = s.Overlay.ToolbarExpanded;
+        BarSnap.IsChecked = s.Overlay.ToolbarSnap;
+        BarIdle.IsChecked = s.Overlay.ToolbarAutoCollapse;
+        BarOpacity.Value = s.Overlay.ToolbarOpacity;
+        BarPinPlay.IsChecked = s.Overlay.PinPlayback;
+        BarPinVisibility.IsChecked = s.Overlay.PinVisibility;
 
         HkTranslateWindowBox.Text = s.Hotkeys.TranslateWindow;
         HkTranslateRegionBox.Text = s.Hotkeys.TranslateRegion;
@@ -123,7 +139,13 @@ public partial class SettingsWindow : Window
 
     private AppSettings ReadSettingsFromUi()
     {
-        var s = new AppSettings();
+        var s = ResultSettings.Clone();
+        s.Overlay.ToolbarExpanded = BarExpanded.IsChecked == true;
+        s.Overlay.ToolbarSnap = BarSnap.IsChecked == true;
+        s.Overlay.ToolbarAutoCollapse = BarIdle.IsChecked == true;
+        s.Overlay.ToolbarOpacity = BarOpacity.Value;
+        s.Overlay.PinPlayback = BarPinPlay.IsChecked == true;
+        s.Overlay.PinVisibility = BarPinVisibility.IsChecked == true;
 
         s.DeepSeek.BaseUrl = DsBaseUrlBox.Text.Trim();
         s.DeepSeek.ApiKey = ShowDsKeyCheck.IsChecked == true ? DsApiKeyPlainBox.Text.Trim() : DsApiKeyPasswordBox.Password.Trim();
@@ -361,6 +383,22 @@ public partial class SettingsWindow : Window
         }
     }
 
+    private void OnOpenOcr(object sender, RoutedEventArgs e) => SettingsTabs.SelectedItem = OcrTab;
+
+    private void OnTryRegion(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(ReadSettingsFromUi().DeepSeek.ApiKey))
+        {
+            DeepSeekTestResultText.Foreground = System.Windows.Media.Brushes.Firebrick;
+            DeepSeekTestResultText.Text = "请先填写 API Key，再尝试框选翻译。";
+            if (ShowDsKeyCheck.IsChecked == true) DsApiKeyPlainBox.Focus();
+            else DsApiKeyPasswordBox.Focus();
+            return;
+        }
+        OnSaveClick(sender, e);
+        StartRegionAfterSave = DialogResult == true;
+    }
+
     private void OnRefreshOcrStatusClick(object sender, RoutedEventArgs e) => RefreshOcrStatuses();
 
     private async void OnDownloadChineseOcrClick(object sender, RoutedEventArgs e)
@@ -396,6 +434,18 @@ public partial class SettingsWindow : Window
         {
             var settings = ReadSettingsFromUi();
             var statuses = _ocrEngineFactory.GetEngineStatuses(settings.Ocr);
+            var ready = statuses.Where(s => s.Available).Select(s => s.Kind == OcrEngineKind.WinRtOcr ? "Windows OCR" : "RapidOCR");
+            QuickOcrStatus.Text = statuses.Any(s => s.Available)
+                ? $"可用引擎 · {string.Join("、", ready)}"
+                : "没有可用的识别引擎，请检查模型。";
+            if (settings.Ocr.PreferredEngine == OcrEngineKind.RapidOcrOnnx)
+            {
+                var models = WindowsTranslation.Capture.Ocr.RapidOcrModelLocator.Locate(settings.Ocr.CustomModelDirectory);
+                if (models.IsComplete && models.RecPath.Contains("latin_", StringComparison.OrdinalIgnoreCase))
+                    QuickOcrStatus.Text += "。识别中文建议下载中英双语模型。";
+                else if (models.IsComplete && models.RecPath.Contains("ch_PP-", StringComparison.OrdinalIgnoreCase))
+                    QuickOcrStatus.Text += " · 中英双语模型已安装";
+            }
             foreach (var (kind, available, detail) in statuses)
             {
                 var row = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
@@ -432,6 +482,7 @@ public partial class SettingsWindow : Window
         }
         catch (Exception ex)
         {
+            QuickOcrStatus.Text = "无法检测本地模型，请打开文字识别页检查。";
             OcrStatusPanel.Children.Add(new TextBlock
             {
                 Text = $"无法查询 OCR 引擎状态：{ex.Message}",
@@ -460,6 +511,15 @@ public partial class SettingsWindow : Window
         }
     }
 
+    private void OnPreset(object sender, RoutedEventArgs e)
+    {
+        var prefix = (string)((System.Windows.Controls.Button)sender).Tag;
+        var boxes = new[] { HkTranslateWindowBox, HkTranslateRegionBox, HkToggleModeBox, HkToggleVisibilityBox, HkStopTtsBox };
+        for (var i = 0; i < boxes.Length; i++)
+            boxes[i].Text = prefix + (prefix == "Ctrl+" ? $"F{i + 6}" : "TRBHS"[i].ToString());
+        HotkeyValidationText.Text = string.Empty;
+    }
+
     private void OnResetHotkeysClick(object sender, RoutedEventArgs e)
     {
         var defaults = new HotkeySettings();
@@ -473,19 +533,45 @@ public partial class SettingsWindow : Window
 
     private void OnSaveClick(object sender, RoutedEventArgs e)
     {
+        SaveErrorText.Visibility = Visibility.Collapsed;
         var candidate = ReadSettingsFromUi();
 
         var errors = new List<string>();
         var seenHotkeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        ValidateHotkey("整窗翻译", candidate.Hotkeys.TranslateWindow, seenHotkeys, errors);
-        ValidateHotkey("框选翻译", candidate.Hotkeys.TranslateRegion, seenHotkeys, errors);
-        ValidateHotkey("切换模式", candidate.Hotkeys.ToggleMode, seenHotkeys, errors);
-        ValidateHotkey("显示/隐藏覆盖层", candidate.Hotkeys.ToggleVisibility, seenHotkeys, errors);
-        ValidateHotkey("停止朗读", candidate.Hotkeys.StopTts, seenHotkeys, errors);
+        System.Windows.Controls.TextBox? firstInvalid = null;
+        void Check(string name, System.Windows.Controls.TextBox field)
+        {
+            ValidateHotkey(name, field.Text.Trim(), seenHotkeys, errors);
+            if (errors.Count > 0) firstInvalid ??= field;
+        }
+
+        Check("整窗翻译", HkTranslateWindowBox);
+        Check("框选翻译", HkTranslateRegionBox);
+        Check("切换模式", HkToggleModeBox);
+        Check("显示/隐藏覆盖层", HkToggleVisibilityBox);
+        Check("停止朗读", HkStopTtsBox);
 
         if (errors.Count > 0)
         {
             HotkeyValidationText.Text = string.Join(Environment.NewLine, errors);
+            SettingsTabs.SelectedItem = HotkeysTab;
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
+            {
+                firstInvalid?.Focus();
+                HotkeyValidationText.BringIntoView();
+            });
+            return;
+        }
+
+        HotkeyValidationText.Text = string.Empty;
+        try
+        {
+            _settingsStore.Save(candidate);
+        }
+        catch (Exception ex)
+        {
+            SaveErrorText.Text = $"保存失败，请检查配置文件的写入权限后重试。{ex.Message}";
+            SaveErrorText.Visibility = Visibility.Visible;
             return;
         }
 

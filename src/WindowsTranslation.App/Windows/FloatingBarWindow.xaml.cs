@@ -10,6 +10,7 @@ namespace WindowsTranslation.App.Windows;
 public partial class FloatingBarWindow : Window
 {
     private bool _suppressEvents;
+    private ComboBoxItem? _customLanguage;
     private TtsPlaybackStatus _ttsStatus = TtsPlaybackStatus.Idle;
 
     public event EventHandler? TranslateWindowRequested;
@@ -27,6 +28,7 @@ public partial class FloatingBarWindow : Window
     public event EventHandler<TtsTargetContent>? TtsContentModeChanged;
     public event EventHandler? OpenSettingsRequested;
     public event EventHandler? CancelTranslationRequested;
+    public event EventHandler? RetranslateRequested;
 
     public Func<IReadOnlyList<WindowInfo>>? WindowEnumerator { get; set; }
     public bool AllowClose { get; set; }
@@ -35,6 +37,12 @@ public partial class FloatingBarWindow : Window
     {
         InitializeComponent();
         Loaded += OnLoaded;
+        _idle.Tick += CollapseIfIdle;
+        MouseEnter += (_, _) => Reveal();
+        PreviewKeyDown += (_, _) => Reveal();
+        MouseLeave += (_, _) => { if (_preferences.ToolbarAutoCollapse) _idle.Start(); };
+        SizeChanged += (_, _) => { if (IsLoaded) Dispatcher.InvokeAsync(() => PositionBar()); };
+        Closed += (_, _) => _idle.Stop();
         Closing += (_, e) =>
         {
             if (!AllowClose)
@@ -45,14 +53,97 @@ public partial class FloatingBarWindow : Window
         };
     }
 
+    private OverlaySettings _preferences = new();
+    private readonly System.Windows.Threading.DispatcherTimer _idle = new() { Interval = TimeSpan.FromSeconds(6) };
+    private readonly List<nint> _recent = [];
+    public event EventHandler? PreferencesChanged;
+
+    public void ApplyPreferences(OverlaySettings settings)
+    {
+        _preferences = settings;
+        Opacity = settings.ToolbarOpacity;
+        ExpandToggle.IsChecked = settings.ToolbarExpanded;
+        ExtraPanel.Visibility = settings.ToolbarExpanded ? Visibility.Visible : Visibility.Collapsed;
+        PlaceAction(TtsPlayPauseButton, settings.PinPlayback);
+        PlaceAction(VisibilityToggle, settings.PinVisibility);
+        Reveal();
+    }
+
+    private void PlaceAction(FrameworkElement control, bool pinned)
+    {
+        var panel = pinned ? PinnedActions : ExtraActions;
+        if (control.Parent == panel) return;
+        ((StackPanel)control.Parent).Children.Remove(control);
+        panel.Children.Add(control);
+    }
+
+    private void OnExpandClick(object sender, RoutedEventArgs e)
+    {
+        _preferences.ToolbarExpanded = ExpandToggle.IsChecked == true;
+        ExtraPanel.Visibility = _preferences.ToolbarExpanded ? Visibility.Visible : Visibility.Collapsed;
+        PreferencesChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void Reveal()
+    {
+        _idle.Stop();
+        MainActions.Visibility = Visibility.Visible;
+        ExtraPanel.Visibility = _preferences.ToolbarExpanded ? Visibility.Visible : Visibility.Collapsed;
+        StatusStrip.Visibility = StatusText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_preferences.ToolbarAutoCollapse && !IsMouseOver && IsVisible) _idle.Start();
+    }
+
+    private void CollapseIfIdle(object? sender, EventArgs e)
+    {
+        if (IsMouseOver || TargetLanguageCombo.IsDropDownOpen || TtsContentModeCombo.IsDropDownOpen
+            || !TranslateWindowButton.IsEnabled || !IsEnabled || _ttsStatus is TtsPlaybackStatus.Playing or TtsPlaybackStatus.Synthesizing) return;
+        _idle.Stop();
+        MainActions.Visibility = ExtraPanel.Visibility = StatusStrip.Visibility = Visibility.Collapsed;
+    }
+
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         Win32Interop.TryExcludeFromCapture(this);
         Win32Interop.SetToolWindowStyle(this);
+        PositionBar(restore: true);
+        Reveal();
+    }
 
-        var workArea = SystemParameters.WorkArea;
-        Left = workArea.Left + Math.Max(16, (workArea.Width - ActualWidth) / 2.0);
-        Top = workArea.Top + 18;
+    private void PositionBar(bool restore = false, bool dragged = false)
+    {
+        var handle = Win32Interop.GetHandle(this);
+        if (!IsLoaded || !Win32Interop.GetWindowRect(handle, out var rect)) return;
+        var width = rect.Right - rect.Left;
+        var height = rect.Bottom - rect.Top;
+        var x = restore ? _preferences.ToolbarX : rect.Left;
+        var y = restore ? _preferences.ToolbarY : rect.Top;
+        var area = x.HasValue && y.HasValue
+            ? System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(x.Value, y.Value)).WorkingArea
+            : System.Windows.Forms.Screen.FromHandle(handle).WorkingArea;
+        var left = Math.Clamp(x ?? area.Left + (area.Width - width) / 2, area.Left, Math.Max(area.Left, area.Right - width));
+        var top = Math.Clamp(y ?? area.Top + 12, area.Top, Math.Max(area.Top, area.Bottom - height));
+        if (dragged && _preferences.ToolbarSnap)
+        {
+            if (left - area.Left < 24) left = area.Left;
+            else if (area.Right - left - width < 24) left = area.Right - width;
+            if (top - area.Top < 24) top = area.Top;
+            else if (area.Bottom - top - height < 24) top = area.Bottom - height;
+        }
+        if (left != rect.Left || top != rect.Top)
+            Win32Interop.TrySetWindowPhysicalBounds(this, new PixelRect(left, top, width, height));
+        if (dragged)
+        {
+            _preferences.ToolbarX = left;
+            _preferences.ToolbarY = top;
+            PreferencesChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public void RememberWindow(nint handle)
+    {
+        _recent.Remove(handle);
+        _recent.Insert(0, handle);
+        if (_recent.Count > 10) _recent.RemoveAt(10);
     }
 
     public void SyncState(
@@ -61,7 +152,8 @@ public partial class FloatingBarWindow : Window
         bool autoFollow,
         bool clickThrough,
         TtsTargetContent ttsContentMode,
-        string? targetLanguage = null)
+        string? targetLanguage = null,
+        bool trackingWindow = false)
     {
         _suppressEvents = true;
         try
@@ -71,27 +163,27 @@ public partial class FloatingBarWindow : Window
             VisibilityToggle.IsChecked = overlayVisible;
             VisibilityToggle.Content = overlayVisible ? "显示" : "已隐藏";
             AutoFollowToggle.IsChecked = autoFollow;
+            AutoFollowToggle.Content = !autoFollow ? "跟随"
+                : !trackingWindow ? "待跟随" : !overlayVisible ? "跟随暂停" : "跟随中";
+            AutoFollowToggle.ToolTip = !autoFollow ? "目标窗口内容变化时自动重译"
+                : !trackingWindow ? "请先整窗翻译，框选区域不支持跟随"
+                : !overlayVisible ? "显示覆盖层后恢复自动重译" : "正在跟随目标窗口，点击关闭";
             ClickThroughToggle.IsChecked = clickThrough;
             ClickThroughToggle.IsEnabled = mode == OverlayRenderMode.InPlaceOverlay;
 
             if (!string.IsNullOrWhiteSpace(targetLanguage))
             {
-                var matchedLang = false;
-                for (var i = 0; i < TargetLanguageCombo.Items.Count; i++)
+                var selected = TargetLanguageCombo.Items.OfType<ComboBoxItem>().FirstOrDefault(item =>
+                    string.Equals(item.Tag?.ToString(), targetLanguage.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (selected is null)
                 {
-                    if (TargetLanguageCombo.Items[i] is ComboBoxItem langItem &&
-                        string.Equals(langItem.Tag?.ToString(), targetLanguage.Trim(), StringComparison.OrdinalIgnoreCase))
-                    {
-                        TargetLanguageCombo.SelectedIndex = i;
-                        matchedLang = true;
-                        break;
-                    }
+                    if (_customLanguage != null) TargetLanguageCombo.Items.Remove(_customLanguage);
+                    _customLanguage = new ComboBoxItem { Content = $"→ {targetLanguage}", Tag = targetLanguage };
+                    TargetLanguageCombo.Items.Add(_customLanguage);
+                    selected = _customLanguage;
                 }
-
-                if (!matchedLang && TargetLanguageCombo.SelectedIndex < 0)
-                {
-                    TargetLanguageCombo.SelectedIndex = 0;
-                }
+                TargetLanguageCombo.SelectedItem = selected;
+                TargetLanguageCombo.ToolTip = $"目标语言：{targetLanguage}";
             }
 
             var targetTag = ttsContentMode.ToString();
@@ -111,10 +203,13 @@ public partial class FloatingBarWindow : Window
         }
     }
 
-    public void UpdatePipelineStatus(PipelineProgress? progress, bool isRunning, bool isError = false)
+    public void UpdatePipelineStatus(PipelineProgress? progress, bool isRunning, bool canRetranslate = false)
     {
+        Reveal();
+        RetranslateButton.Visibility = canRetranslate && !isRunning ? Visibility.Visible : Visibility.Collapsed;
         if (progress is null)
         {
+            StatusText.Text = string.Empty;
             StatusStrip.Visibility = Visibility.Collapsed;
             TaskProgressBar.Visibility = Visibility.Collapsed;
             CancelTaskButton.Visibility = Visibility.Collapsed;
@@ -130,7 +225,7 @@ public partial class FloatingBarWindow : Window
         TranslateWindowButton.IsEnabled = !isRunning;
         TranslateRegionButton.IsEnabled = !isRunning;
 
-        if (isError || progress.Stage == PipelineStage.Failed)
+        if (progress.Stage == PipelineStage.Failed)
         {
             StatusDot.Fill = (System.Windows.Media.Brush)FindResource("DangerBrush");
             TaskProgressBar.Visibility = Visibility.Collapsed;
@@ -152,13 +247,15 @@ public partial class FloatingBarWindow : Window
         }
         else
         {
-            StatusDot.Fill = (System.Windows.Media.Brush)FindResource("SuccessBrush");
+            StatusDot.Fill = (System.Windows.Media.Brush)FindResource(
+                progress.Stage == PipelineStage.Completed ? "SuccessBrush" : "WarningBrush");
             TaskProgressBar.Visibility = Visibility.Collapsed;
         }
     }
 
     public void ShowTransientMessage(string message, bool isError = false)
     {
+        Reveal();
         StatusStrip.Visibility = Visibility.Visible;
         StatusText.Text = message;
         TaskProgressBar.Visibility = Visibility.Collapsed;
@@ -213,6 +310,7 @@ public partial class FloatingBarWindow : Window
             try
             {
                 DragMove();
+                PositionBar(dragged: true);
             }
             catch
             {
@@ -246,33 +344,15 @@ public partial class FloatingBarWindow : Window
             return;
         }
 
-        var windows = WindowEnumerator();
-        var menu = new ContextMenu();
-
-        if (windows.Count == 0)
+        var picker = new WindowPickerWindow(WindowEnumerator(), _recent, _preferences.FavoriteApps) { Owner = this };
+        var accepted = picker.ShowDialog();
+        if (!picker.Favorites.SequenceEqual(_preferences.FavoriteApps))
         {
-            menu.Items.Add(new MenuItem { Header = "（未找到可翻译的可见窗口）", IsEnabled = false });
+            _preferences.FavoriteApps = picker.Favorites;
+            PreferencesChanged?.Invoke(this, EventArgs.Empty);
         }
-        else
-        {
-            foreach (var win in windows.Take(16))
-            {
-                var title = string.IsNullOrWhiteSpace(win.Title) ? win.ProcessName : win.Title;
-                if (title.Length > 48)
-                {
-                    title = title[..48] + "…";
-                }
-
-                var suffix = win.IsElevated ? " [管理员]" : string.Empty;
-                var item = new MenuItem { Header = $"{title} ({win.ProcessName}){suffix}" };
-                var hwnd = win.Handle;
-                item.Click += (_, _) => TranslateSpecificWindowRequested?.Invoke(this, hwnd);
-                menu.Items.Add(item);
-            }
-        }
-
-        menu.PlacementTarget = WindowPickerButton;
-        menu.IsOpen = true;
+        if (accepted == true && picker.SelectedWindow is { } window)
+            TranslateSpecificWindowRequested?.Invoke(this, window.Handle);
     }
 
     private void OnTranslateRegionClick(object sender, RoutedEventArgs e) =>
@@ -352,4 +432,7 @@ public partial class FloatingBarWindow : Window
 
     private void OnCancelTaskClick(object sender, RoutedEventArgs e) =>
         CancelTranslationRequested?.Invoke(this, EventArgs.Empty);
+
+    private void OnRetranslateClick(object sender, RoutedEventArgs e) =>
+        RetranslateRequested?.Invoke(this, EventArgs.Empty);
 }

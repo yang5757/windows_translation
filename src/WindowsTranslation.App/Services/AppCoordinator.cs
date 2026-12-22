@@ -31,6 +31,7 @@ public sealed class AppCoordinator : IDisposable
     private bool _hiddenByTargetMinimize;
     private bool _clickThrough;
     private TranslatedDocument? _currentDocument;
+    private CaptureResult? _retryCapture;
     private nint _lastExternalHwnd;
     private CancellationTokenSource? _translationCts;
     private SettingsWindow? _openSettingsWindow;
@@ -71,21 +72,16 @@ public sealed class AppCoordinator : IDisposable
         };
         _foregroundTracker.Tick += OnTrackExternalForegroundWindow;
 
+        _floatingBar.ApplyPreferences(_settings.Overlay);
         WireEvents();
     }
 
     public void Start()
     {
-        _autoFollow.Configure(_settings.Overlay.AutoFollowEnabled, _settings.Overlay.AutoFollowDebounceMs);
+        ConfigureFollow();
 
         var hotkeyWarnings = _hotkeys.ApplySettings(_settings.Hotkeys);
-        _floatingBar.SyncState(
-            _currentMode,
-            _overlayVisible,
-            _settings.Overlay.AutoFollowEnabled,
-            _clickThrough,
-            _currentTtsContentMode,
-            _settings.DeepSeek.TargetLanguage);
+        SyncBar();
         _floatingBar.UpdateTtsSnapshot(_providers.TtsPlaybackController.Current);
         _floatingBar.Show();
 
@@ -99,14 +95,18 @@ public sealed class AppCoordinator : IDisposable
         }
 
         _foregroundTracker.Start();
+        if (!System.IO.File.Exists(_providers.SettingsStore.SettingsFilePath) && string.IsNullOrWhiteSpace(_settings.DeepSeek.ApiKey))
+            _floatingBar.Dispatcher.InvokeAsync(OpenSettings, DispatcherPriority.ApplicationIdle);
     }
 
     private void WireEvents()
     {
+        _floatingBar.PreferencesChanged += (_, _) => SaveSettingsSafe();
         _floatingBar.WindowEnumerator = EnumerateExternalWindows;
         _floatingBar.TranslateWindowRequested += async (_, _) => await TranslateForegroundWindowAsync();
         _floatingBar.TranslateSpecificWindowRequested += async (_, hwnd) => await TranslateSpecificWindowAsync(hwnd);
         _floatingBar.TranslateRegionRequested += async (_, _) => await TranslateRegionAsync();
+        _floatingBar.RetranslateRequested += async (_, _) => await RunPipelineAsync(null);
         _floatingBar.ModeSelected += (_, mode) => SwitchMode(mode);
         _floatingBar.OverlayVisibilityChanged += (_, visible) => SetOverlayVisibility(visible);
         _floatingBar.AutoFollowChanged += (_, enabled) => SetAutoFollow(enabled);
@@ -121,6 +121,8 @@ public sealed class AppCoordinator : IDisposable
         _floatingBar.CancelTranslationRequested += (_, _) => StopAndPauseTranslation();
 
         _overlay.SpeakSingleBlockRequested += async (_, block) => await SpeakSingleBlockAsync(block);
+        _overlay.ReadingPreferencesChanged += (_, _) => SaveSettingsSafe();
+        _overlay.RetranslateBlockRequested += async (_, block) => await RunPipelineAsync(null, singleBlock: block);
         _overlay.PlayFromBlockIndexRequested += async (_, index) => await PlayDocumentFromIndexAsync(index);
         _overlay.ModeSwitchRequested += (_, mode) => SwitchMode(mode);
         _overlay.HideRequested += (_, _) => SetOverlayVisibility(false);
@@ -253,14 +255,15 @@ public sealed class AppCoordinator : IDisposable
             return;
         }
 
-        if (isAutoFollow && _translationCts is not null)
+        if (isAutoFollow && (_translationCts is not null || !_overlayVisible || !_overlay.IsVisible
+            || !_settings.Overlay.AutoFollowEnabled || targetHwnd != _autoFollow.TrackedHandle))
         {
             return;
         }
 
         _lastExternalHwnd = targetHwnd;
         var request = new CaptureRequest(CaptureMode.WholeWindow, TargetWindowHandle: targetHwnd);
-        await RunPipelineAsync(request, trackWindow: true, isAutoFollow: isAutoFollow);
+        await RunPipelineAsync(request, isAutoFollow);
     }
 
     public async Task TranslateRegionAsync()
@@ -268,6 +271,7 @@ public sealed class AppCoordinator : IDisposable
         var wasOverlayVisible = _overlay.IsVisible;
         if (wasOverlayVisible)
         {
+            CancelActiveTranslation();
             _overlay.Hide();
         }
 
@@ -281,7 +285,7 @@ public sealed class AppCoordinator : IDisposable
         catch (Exception ex)
         {
             _floatingBar.ShowTransientMessage($"打开框选工具失败：{ex.Message}", isError: true);
-            if (wasOverlayVisible) _overlay.Show();
+            if (wasOverlayVisible && _overlayVisible) _overlay.Show();
             return;
         }
 
@@ -296,135 +300,135 @@ public sealed class AppCoordinator : IDisposable
         }
 
         var request = new CaptureRequest(CaptureMode.Region, ScreenRegion: selectedRegion.Value);
-        await RunPipelineAsync(request, trackWindow: false);
+        await RunPipelineAsync(request);
     }
 
-    private async Task RunPipelineAsync(CaptureRequest request, bool trackWindow, bool isAutoFollow = false)
+    private void SyncBar() =>
+        _floatingBar.SyncState(_currentMode, _overlayVisible, _settings.Overlay.AutoFollowEnabled,
+            _clickThrough, _currentTtsContentMode, _settings.DeepSeek.TargetLanguage, _autoFollow.TrackedHandle != 0);
+
+    private void ClearResult()
     {
+        _currentDocument = null;
+        _overlayVisible = false;
+        _hiddenByTargetMinimize = false;
+        _overlay.Hide();
+        _overlay.ClearDocument();
+        _autoFollow.StopTracking();
+        SyncBar();
+    }
+
+    private async Task RunPipelineAsync(CaptureRequest? request, bool isAutoFollow = false, TranslatedBlock? singleBlock = null)
+    {
+        // A retry uses the last capture, never the window currently behind the toolbar.
+        var retry = request is null ? _retryCapture : null;
+        if (request is null && retry is null) return;
+        if (singleBlock != null && (_currentDocument == null || _translationCts != null)) return;
+
         CancelActiveTranslation();
-        var cts = new CancellationTokenSource();
+        using var cts = new CancellationTokenSource();
         _translationCts = cts;
         _autoFollow.SetBusy(true);
 
+        bool IsCurrent() => !_disposed && ReferenceEquals(_translationCts, cts) && !cts.IsCancellationRequested;
         var progress = new Progress<PipelineProgress>(p =>
         {
-            if (_disposed) return;
-            var isRunning = p.Stage is not (PipelineStage.Completed or PipelineStage.Failed);
-            _floatingBar.UpdatePipelineStatus(p, isRunning, p.Stage == PipelineStage.Failed);
+            if (IsCurrent() && p.Stage is (PipelineStage.Capturing or PipelineStage.Recognizing
+                    or PipelineStage.AnalyzingLayout or PipelineStage.Translating))
+                _floatingBar.UpdatePipelineStatus(p, isRunning: true);
         });
 
         try
         {
-            _floatingBar.UpdatePipelineStatus(new PipelineProgress(PipelineStage.Capturing, "正在捕获画面..."), isRunning: true);
+            _floatingBar.UpdatePipelineStatus(new PipelineProgress(PipelineStage.Capturing,
+                singleBlock != null ? "正在重译所选段落..." : retry is null ? "正在捕获画面..." : "正在重新翻译上次截图..."), isRunning: true);
 
-            var document = await _pipeline.ExecuteAsync(request, _settings.Clone(), progress, cts.Token);
-            if (cts.IsCancellationRequested)
+            var settings = _settings.Clone();
+            TranslatedDocument document;
+            if (singleBlock != null)
+                document = await _pipeline.RetranslateBlockAsync(_currentDocument!, singleBlock, settings.DeepSeek, cts.Token);
+            else if (retry != null)
+                document = await _pipeline.TranslateCapturedImageAsync(retry, settings, progress, cts.Token, forceTranslation: true);
+            else
+                document = await _pipeline.ExecuteAsync(request!, settings, progress, cts.Token);
+            if (!IsCurrent()) return;
+
+            var result = document.Completion;
+            _retryCapture = result.Stage == PipelineStage.NoText ? null : document.Capture;
+            _floatingBar.UpdatePipelineStatus(result, isRunning: false, canRetranslate: _retryCapture != null);
+            if (result.Stage is PipelineStage.NoText or PipelineStage.Failed)
             {
+                ClearResult();
                 return;
             }
 
             _currentDocument = document;
+            if (singleBlock != null)
+            {
+                _overlay.UpdateBlockTranslation(document);
+                return;
+            }
             _overlayVisible = true;
             _hiddenByTargetMinimize = false;
-
-            if (!isAutoFollow && _settings.Overlay.AutoSuggestBilingualReader)
+            if (!isAutoFollow && retry is null && _settings.Overlay.AutoSuggestBilingualReader)
             {
                 _currentMode = document.Layout.RecommendBilingualReader
                     ? OverlayRenderMode.BilingualReader
                     : OverlayRenderMode.InPlaceOverlay;
             }
 
-            _overlay.DisplayDocument(document, _currentMode, _settings.Overlay);
-            _floatingBar.SyncState(
-                _currentMode,
-                _overlayVisible,
-                _settings.Overlay.AutoFollowEnabled,
-                _clickThrough,
-                _currentTtsContentMode);
-
-            if (trackWindow && document.Capture.TargetWindowHandle != 0)
+            _overlay.DisplayDocument(document, _currentMode, _settings.Overlay, preserveView: isAutoFollow);
+            var capture = document.Capture;
+            if (capture.TargetWindowHandle != 0)
             {
-                _autoFollow.StartTracking(
-                    document.Capture.TargetWindowHandle,
-                    document.Capture.ScreenBounds,
-                    document.Capture.VisualHash);
+                if (!isAutoFollow) _floatingBar.RememberWindow(capture.TargetWindowHandle);
+                _autoFollow.StartTracking(capture.TargetWindowHandle, capture.ScreenBounds, capture.VisualHash);
+                ConfigureFollow();
             }
             else
             {
                 _autoFollow.StopTracking();
             }
-
-            if (!string.IsNullOrWhiteSpace(document.Warning))
-            {
-                _floatingBar.ShowTransientMessage($"翻译完成（含提示）：{document.Warning}", isError: false);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            _floatingBar.ShowTransientMessage("已取消翻译");
+            SyncBar();
         }
         catch (Exception ex)
         {
+            if (!IsCurrent()) return;
+            _retryCapture = retry;
+            if (singleBlock == null) ClearResult();
             _floatingBar.UpdatePipelineStatus(
                 new PipelineProgress(PipelineStage.Failed, $"翻译失败：{ex.Message}"),
-                isRunning: false,
-                isError: true);
+                isRunning: false, canRetranslate: retry != null);
         }
         finally
         {
             if (ReferenceEquals(_translationCts, cts))
             {
                 _translationCts = null;
+                _autoFollow.SetBusy(false);
             }
-
-            cts.Dispose();
-            _autoFollow.SetBusy(false);
         }
     }
 
     private void CancelActiveTranslation()
     {
-        var cts = _translationCts;
-        if (cts is not null)
-        {
-            try
-            {
-                cts.Cancel();
-            }
-            catch
-            {
-                // Ignore cancellation race.
-            }
-        }
+        if (_translationCts is not { } cts) return;
+        _translationCts = null;
+        _autoFollow.SetBusy(false);
+        cts.Cancel();
+        _floatingBar.UpdatePipelineStatus(null, isRunning: false, canRetranslate: _retryCapture != null);
     }
 
     public void StopAndPauseTranslation()
     {
-        CancelActiveTranslation();
-
-        if (_settings.Overlay.AutoFollowEnabled)
-        {
-            _settings.Overlay.AutoFollowEnabled = false;
-            _autoFollow.Configure(false, _settings.Overlay.AutoFollowDebounceMs);
-            SaveSettingsSafe();
-        }
-
+        var wasFollowing = _settings.Overlay.AutoFollowEnabled;
+        _settings.Overlay.AutoFollowEnabled = false;
         _autoFollow.StopTracking();
         _providers.TtsPlaybackController.Stop();
-
-        _overlayVisible = false;
-        _hiddenByTargetMinimize = false;
-        _overlay.Hide();
-
-        _floatingBar.SyncState(
-            _currentMode,
-            _overlayVisible,
-            _settings.Overlay.AutoFollowEnabled,
-            _clickThrough,
-            _currentTtsContentMode,
-            _settings.DeepSeek.TargetLanguage);
+        SetOverlayVisibility(false);
         _floatingBar.UpdatePipelineStatus(null, isRunning: false);
-        _floatingBar.ShowTransientMessage("已停止/暂停翻译（自动跟随已关闭）");
+        _floatingBar.ShowTransientMessage("已停止翻译（自动跟随已关闭）");
+        if (wasFollowing) SaveSettingsSafe();
     }
 
     private void ToggleMode()
@@ -439,83 +443,88 @@ public sealed class AppCoordinator : IDisposable
     {
         _currentMode = mode;
         _overlay.SetMode(mode);
-        _floatingBar.SyncState(
-            _currentMode,
-            _overlayVisible,
-            _settings.Overlay.AutoFollowEnabled,
-            _clickThrough,
-            _currentTtsContentMode,
-            _settings.DeepSeek.TargetLanguage);
+        SyncBar();
     }
 
     private void SetOverlayVisibility(bool visible)
     {
-        _overlayVisible = visible;
+        _overlayVisible = visible && _currentDocument != null;
         _hiddenByTargetMinimize = false;
-
-        if (_currentDocument is null)
-        {
-            _overlay.Hide();
-            _overlayVisible = false;
-        }
-        else if (visible)
+        if (_overlayVisible && _currentDocument is { } document)
         {
             _overlay.Show();
+            if (_translationCts is null)
+            {
+                _floatingBar.UpdatePipelineStatus(document.Completion, isRunning: false, canRetranslate: true);
+                if (document.TargetLanguage != _settings.DeepSeek.TargetLanguage)
+                    _floatingBar.ShowTransientMessage($"当前译文为 {document.TargetLanguage}，点击“强制重译”更新为 {_settings.DeepSeek.TargetLanguage}");
+            }
         }
         else
         {
+            CancelActiveTranslation();
             _overlay.Hide();
         }
 
-        _floatingBar.SyncState(
-            _currentMode,
-            _overlayVisible,
-            _settings.Overlay.AutoFollowEnabled,
-            _clickThrough,
-            _currentTtsContentMode,
-            _settings.DeepSeek.TargetLanguage);
+        ConfigureFollow();
+        SyncBar();
     }
+
+    private void ConfigureFollow() =>
+        _autoFollow.Configure(_overlayVisible && _settings.Overlay.AutoFollowEnabled,
+            _settings.Overlay.AutoFollowDebounceMs);
 
     private void SetAutoFollow(bool enabled)
     {
         _settings.Overlay.AutoFollowEnabled = enabled;
-        _autoFollow.Configure(enabled, _settings.Overlay.AutoFollowDebounceMs);
+        ApplyFollowPreference();
+        SyncBar();
         SaveSettingsSafe();
-        _floatingBar.SyncState(
-            _currentMode,
-            _overlayVisible,
-            enabled,
-            _clickThrough,
-            _currentTtsContentMode);
+    }
+
+    private void ApplyFollowPreference()
+    {
+        if (_settings.Overlay.AutoFollowEnabled && _autoFollow.TrackedHandle == 0)
+        {
+            var capture = _currentDocument?.Capture;
+            if (capture != null && capture.TargetWindowHandle != 0 && Win32Interop.IsWindow(capture.TargetWindowHandle))
+            {
+                _autoFollow.StartTracking(capture.TargetWindowHandle, capture.ScreenBounds, capture.VisualHash);
+                SetOverlayVisibility(true);
+                return;
+            }
+            _floatingBar.ShowTransientMessage("跟随将在下次整窗翻译后启动，框选区域不支持跟随");
+        }
+        ConfigureFollow();
     }
 
     private void SetClickThrough(bool enabled)
     {
         _clickThrough = enabled;
         _overlay.SetClickThrough(enabled);
-        _floatingBar.SyncState(
-            _currentMode,
-            _overlayVisible,
-            _settings.Overlay.AutoFollowEnabled,
-            _clickThrough,
-            _currentTtsContentMode,
-            _settings.DeepSeek.TargetLanguage);
+        SyncBar();
     }
 
     private void SetTargetLanguage(string targetLanguage)
     {
         if (string.IsNullOrWhiteSpace(targetLanguage)
             || string.Equals(_settings.DeepSeek.TargetLanguage, targetLanguage, StringComparison.OrdinalIgnoreCase))
-        {
             return;
-        }
 
         _settings.DeepSeek.TargetLanguage = targetLanguage.Trim();
+        OnLanguageChanged();
         SaveSettingsSafe();
-        var hint = targetLanguage.StartsWith("en", StringComparison.OrdinalIgnoreCase)
-            ? "目标语言已切换为：English（支持中文翻译成英文）"
-            : $"目标语言已切换为：{targetLanguage}";
-        _floatingBar.ShowTransientMessage(hint);
+    }
+
+    private void OnLanguageChanged()
+    {
+        CancelActiveTranslation();
+        SyncBar();
+        var message = $"目标语言已切换为 {_settings.DeepSeek.TargetLanguage}";
+        if (_retryCapture != null)
+            message += "。点击“强制重译”更新上次截图，或重新捕获当前画面";
+        _floatingBar.UpdatePipelineStatus(null, isRunning: false, canRetranslate: _retryCapture != null);
+        _floatingBar.ShowTransientMessage(message);
     }
 
     private void SetTtsContentMode(TtsTargetContent mode)
@@ -615,12 +624,7 @@ public sealed class AppCoordinator : IDisposable
         {
             _overlay.Hide();
             _overlayVisible = false;
-            _floatingBar.SyncState(
-                _currentMode,
-                _overlayVisible,
-                _settings.Overlay.AutoFollowEnabled,
-                _clickThrough,
-                _currentTtsContentMode);
+            SyncBar();
             return;
         }
 
@@ -635,10 +639,7 @@ public sealed class AppCoordinator : IDisposable
             return;
         }
 
-        if (_currentMode == OverlayRenderMode.InPlaceOverlay)
-        {
-            _overlay.PositionOverPixelBounds(e.Bounds, e.Dpi);
-        }
+        _overlay.PositionOverPixelBounds(e.Bounds, e.Dpi, preserveReader: true);
 
         if (_hiddenByTargetMinimize && _overlayVisible)
         {
@@ -654,6 +655,7 @@ public sealed class AppCoordinator : IDisposable
             _floatingBar.Show();
         }
 
+        _floatingBar.Reveal();
         _floatingBar.Activate();
     }
 
@@ -667,7 +669,7 @@ public sealed class AppCoordinator : IDisposable
 
         var dialog = new SettingsWindow(
             _settings,
-            _providers.SettingsStore.SettingsFilePath,
+            _providers.SettingsStore,
             _providers.TranslationProvider,
             _providers.TranslationCache,
             _providers.TtsProvider,
@@ -679,27 +681,24 @@ public sealed class AppCoordinator : IDisposable
             var saved = dialog.ShowDialog();
             if (saved == true)
             {
+                var languageChanged = _settings.DeepSeek.TargetLanguage != dialog.ResultSettings.DeepSeek.TargetLanguage;
+                var followChanged = _settings.Overlay.AutoFollowEnabled != dialog.ResultSettings.Overlay.AutoFollowEnabled;
                 _settings = dialog.ResultSettings.Clone();
-                _settings.Normalize();
-                SaveSettingsSafe();
 
                 _currentTtsContentMode = _settings.DoubaoTts.DefaultContentMode;
-                _autoFollow.Configure(_settings.Overlay.AutoFollowEnabled, _settings.Overlay.AutoFollowDebounceMs);
+                if (followChanged) ApplyFollowPreference();
+                else ConfigureFollow();
+                _floatingBar.ApplyPreferences(_settings.Overlay);
                 _overlay.ApplySettings(_settings.Overlay);
 
                 var warnings = _hotkeys.ApplySettings(_settings.Hotkeys);
-                _floatingBar.SyncState(
-                    _currentMode,
-                    _overlayVisible,
-                    _settings.Overlay.AutoFollowEnabled,
-                    _clickThrough,
-                    _currentTtsContentMode);
-
+                if (languageChanged) OnLanguageChanged();
+                else SyncBar();
                 if (warnings.Count > 0)
                 {
                     _floatingBar.ShowTransientMessage($"设置已保存，快捷键冲突：{string.Join("；", warnings)}", isError: true);
                 }
-                else
+                else if (!languageChanged)
                 {
                     _floatingBar.ShowTransientMessage("设置已保存并立即生效");
                 }
@@ -709,6 +708,8 @@ public sealed class AppCoordinator : IDisposable
         {
             _openSettingsWindow = null;
         }
+
+        if (dialog.StartRegionAfterSave) _ = TranslateRegionAsync();
     }
 
     private void SaveSettingsSafe()
@@ -720,7 +721,7 @@ public sealed class AppCoordinator : IDisposable
         catch (Exception ex)
         {
             Debug.WriteLine($"Failed to persist settings: {ex}");
-            _floatingBar.ShowTransientMessage($"保存配置失败：{ex.Message}", isError: true);
+            _floatingBar.ShowTransientMessage($"修改仅本次生效，保存配置失败：{ex.Message}", isError: true);
         }
     }
 

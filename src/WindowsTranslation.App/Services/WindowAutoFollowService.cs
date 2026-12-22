@@ -27,6 +27,7 @@ public sealed class WindowAutoFollowService : IDisposable
     private DateTimeOffset _lastChangeDetectedAt = DateTimeOffset.MinValue;
     private bool _pendingRetranslate;
     private bool _isBusy;
+    private bool _isProbing;
     private bool _disposed;
 
     public event EventHandler<TargetWindowGeometryEventArgs>? TargetGeometryChanged;
@@ -161,7 +162,7 @@ public sealed class WindowAutoFollowService : IDisposable
 
     private async void OnContentPollTick(object? sender, EventArgs e)
     {
-        if (_disposed || !_autoRetranslateEnabled || _trackedHandle == 0 || _isBusy || _lastMinimized)
+        if (_disposed || !_autoRetranslateEnabled || _trackedHandle == 0 || _isBusy || _isProbing || _lastMinimized)
         {
             return;
         }
@@ -178,15 +179,16 @@ public sealed class WindowAutoFollowService : IDisposable
             return;
         }
 
-        _isBusy = true;
+        _isProbing = true;
+        var handle = _trackedHandle;
         try
         {
             var probe = await _captureService.CaptureAsync(
-                new CaptureRequest(CaptureMode.WholeWindow, _trackedHandle));
+                new CaptureRequest(CaptureMode.WholeWindow, handle));
+            if (_disposed || !_autoRetranslateEnabled || handle != _trackedHandle || _isBusy) return;
 
             if (probe.Success && probe.VisualHash != 0 && probe.VisualHash != _lastVisualHash)
             {
-                _lastVisualHash = probe.VisualHash;
                 _pendingRetranslate = true;
                 _lastChangeDetectedAt = DateTimeOffset.UtcNow;
             }
@@ -197,7 +199,7 @@ public sealed class WindowAutoFollowService : IDisposable
         }
         finally
         {
-            _isBusy = false;
+            _isProbing = false;
         }
     }
 

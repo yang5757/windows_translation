@@ -21,8 +21,10 @@ public partial class OverlayWindow : Window
     private OverlaySettings _overlaySettings = new();
     private OverlayRenderMode _mode = OverlayRenderMode.InPlaceOverlay;
     private bool _clickThrough;
-    private bool _sideBySideReader;
     private bool _suggestionDismissed;
+    private Rect? _readerBounds;
+    private PixelRect _targetBounds;
+    private WindowsTranslation.Core.Models.DpiScale _targetDpi;
     private string? _activeTtsBlockId;
 
     private readonly Dictionary<string, Border> _inPlaceBlockBorders = new(StringComparer.Ordinal);
@@ -44,6 +46,7 @@ public partial class OverlayWindow : Window
     {
         InitializeComponent();
         Loaded += OnLoaded;
+        InitializeReadingControls();
         Closing += (_, e) =>
         {
             if (!AllowClose)
@@ -70,7 +73,7 @@ public partial class OverlayWindow : Window
 
     public void ApplySettings(OverlaySettings settings)
     {
-        _overlaySettings = settings.Clone();
+        _overlaySettings = settings;
         if (_document is not null)
         {
             RenderCurrentMode();
@@ -79,8 +82,27 @@ public partial class OverlayWindow : Window
 
     public void SetMode(OverlayRenderMode mode)
     {
+        if (mode == _mode) return;
+        StopScrolling();
+        InPlaceLayer.Opacity = 1;
+        if (_mode == OverlayRenderMode.BilingualReader && IsLoaded)
+            _readerBounds = new Rect(Left, Top, ActualWidth, ActualHeight);
         _mode = mode;
         ApplyWindowModeChrome();
+        if (_document != null)
+        {
+            if (mode == OverlayRenderMode.BilingualReader && _readerBounds is { } reader)
+            {
+                Left = reader.Left;
+                Top = reader.Top;
+                Width = reader.Width;
+                Height = reader.Height;
+            }
+            else
+            {
+                PositionOverPixelBounds(_targetBounds, _targetDpi);
+            }
+        }
         RenderCurrentMode();
     }
 
@@ -90,16 +112,40 @@ public partial class OverlayWindow : Window
         ApplyClickThroughState();
     }
 
-    public void DisplayDocument(TranslatedDocument document, OverlayRenderMode mode, OverlaySettings settings)
+    public void UpdateBlockTranslation(TranslatedDocument document)
     {
         _document = document;
-        _overlaySettings = settings.Clone();
+        RenderCurrentMode();
+    }
+
+    public void ClearDocument()
+    {
+        RememberReadingPosition();
+        StopScrolling();
+        _matches.Clear();
+        _document = null;
+        _readerBounds = null;
+        _inPlaceBlockBorders.Clear();
+        _readerBlockCards.Clear();
+        _originalCardBorders.Clear();
+        ReaderContentPanel.Children.Clear();
+        OverlayCanvas.Children.Clear();
+        ReaderSearchBox.Clear();
+        ReaderScrollViewer.ScrollToTop();
+    }
+
+    public void DisplayDocument(TranslatedDocument document, OverlayRenderMode mode, OverlaySettings settings, bool preserveView = false)
+    {
+        if (!preserveView) ClearDocument();
+        _document = document;
+        _overlaySettings = settings;
         _mode = mode;
         _suggestionDismissed = false;
 
-        PositionOverPixelBounds(document.Capture.ScreenBounds, document.Capture.Dpi);
         ApplyWindowModeChrome();
+        PositionOverPixelBounds(document.Capture.ScreenBounds, document.Capture.Dpi, preserveView);
         RenderCurrentMode();
+        if (!preserveView) RestoreReadingPosition();
 
         if (!IsVisible)
         {
@@ -110,12 +156,16 @@ public partial class OverlayWindow : Window
         ApplyClickThroughState();
     }
 
-    public void PositionOverPixelBounds(PixelRect bounds, WindowsTranslation.Core.Models.DpiScale dpi)
+    public void PositionOverPixelBounds(PixelRect bounds, WindowsTranslation.Core.Models.DpiScale dpi, bool preserveReader = false)
     {
         if (bounds.IsEmpty)
         {
             return;
         }
+
+        _targetBounds = bounds;
+        _targetDpi = dpi;
+        if (preserveReader && _mode == OverlayRenderMode.BilingualReader) return;
 
         if (IsLoaded && _mode == OverlayRenderMode.InPlaceOverlay && Win32Interop.TrySetWindowPhysicalBounds(this, bounds))
         {
@@ -321,6 +371,8 @@ public partial class OverlayWindow : Window
                 LineStackingStrategy = LineStackingStrategy.BlockLineHeight
             };
             container.Children.Add(textBlock);
+            textBlock.Measure(new System.Windows.Size(Math.Max(1, rect.Width - 8), double.PositiveInfinity));
+            var needsSpace = textBlock.DesiredSize.Height > rect.Height - 4;
 
             var microBar = new StackPanel
             {
@@ -349,6 +401,7 @@ public partial class OverlayWindow : Window
             {
                 Style = (Style)FindResource("MicroIconButtonStyle"),
                 Content = "复制",
+                IsEnabled = block.ErrorMessage is null,
                 ToolTip = "复制译文"
             };
             copyBtn.Click += (_, ev) =>
@@ -376,13 +429,29 @@ public partial class OverlayWindow : Window
                 CornerRadius = new CornerRadius(4),
                 Padding = new Thickness(3, 1, 3, 1),
                 Child = container,
-                ToolTip = tooltipText
+                ContextMenu = CreateBlockMenu(block),
+                ToolTip = new TextBlock { Text = tooltipText, MaxWidth = 480, TextWrapping = TextWrapping.Wrap, FontSize = 14 }
             };
 
+            ToolTipService.SetInitialShowDelay(border, 320);
+            ToolTipService.SetShowDuration(border, 60000);
             var capturedBlockId = block.Source.Id;
             border.MouseEnter += (_, _) =>
             {
-                microBar.Visibility = Visibility.Visible;
+                if (rect.Width >= 90 && canvasH - rect.Y > 54)
+                {
+                    microBar.Margin = new Thickness(0, 0, 2, 0);
+                    microBar.Visibility = Visibility.Visible;
+                    textBlock.Margin = new Thickness(0, 23, 0, 0);
+                }
+                Canvas.SetZIndex(border, 5);
+                if (needsSpace)
+                {
+                    border.Width = Math.Min(Math.Max(rect.Width, 320), Math.Max(rect.Width, canvasW - rect.X));
+                    border.MaxHeight = Math.Max(rect.Height, canvasH - rect.Y);
+                    textBlock.FontSize = Math.Max(fontSize, 14);
+                    textBlock.LineHeight = textBlock.FontSize * 1.4;
+                }
                 if (!string.Equals(_activeTtsBlockId, capturedBlockId, StringComparison.Ordinal))
                 {
                     border.BorderBrush = hoverBorder;
@@ -390,6 +459,12 @@ public partial class OverlayWindow : Window
             };
             border.MouseLeave += (_, _) =>
             {
+                Canvas.SetZIndex(border, 0);
+                border.Width = rect.Width;
+                border.MaxHeight = Math.Max(rect.Height * 1.65, rect.Height + 36);
+                textBlock.FontSize = fontSize;
+                textBlock.LineHeight = fontSize * 1.18;
+                textBlock.Margin = default;
                 microBar.Visibility = Visibility.Collapsed;
                 if (!string.Equals(_activeTtsBlockId, capturedBlockId, StringComparison.Ordinal))
                 {
@@ -416,8 +491,23 @@ public partial class OverlayWindow : Window
             return;
         }
 
-        var isDark = _document.Layout.IsDarkTheme;
-        var sampledBg = _document.Layout.PageBackgroundColor;
+        _matches.Clear();
+        _matchIndex = -1;
+        LayoutStyleButton.Content = _overlaySettings.ReaderLayout switch
+        {
+            ReaderLayout.Parallel => "左右对照",
+            ReaderLayout.TranslationOnly => "仅译文",
+            _ => "上下对照"
+        };
+        ReaderContentPanel.MaxWidth = _overlaySettings.ReaderWidth;
+        var isDark = _overlaySettings.ReaderTheme == ReaderTheme.Dark
+            || (_overlaySettings.ReaderTheme == ReaderTheme.Automatic && _document.Layout.IsDarkTheme);
+        var sampledBg = _overlaySettings.ReaderTheme switch
+        {
+            ReaderTheme.Dark => new ColorRgb(21, 28, 42),
+            ReaderTheme.Light => ColorRgb.White,
+            _ => _document.Layout.PageBackgroundColor
+        };
         var pageBg = isDark
             ? WpfColor.FromArgb(248, sampledBg.R, sampledBg.G, sampledBg.B)
             : WpfColor.FromArgb(250, Math.Max((byte)245, sampledBg.R), Math.Max((byte)245, sampledBg.G), Math.Max((byte)247, sampledBg.B));
@@ -501,12 +591,11 @@ public partial class OverlayWindow : Window
                 continue;
             }
 
-            var translated = string.IsNullOrWhiteSpace(block.TranslatedText)
-                ? block.Source.SourceText
-                : block.TranslatedText;
+            var translated = block.TranslatedText;
 
+            var showSource = _overlaySettings.ReaderLayout != ReaderLayout.TranslationOnly || block.IsSkipped || block.ErrorMessage != null;
             if (!string.IsNullOrEmpty(query)
-                && !block.Source.SourceText.Contains(query, StringComparison.OrdinalIgnoreCase)
+                && !(showSource && block.Source.SourceText.Contains(query, StringComparison.OrdinalIgnoreCase))
                 && !translated.Contains(query, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
@@ -526,6 +615,21 @@ public partial class OverlayWindow : Window
             ReaderContentPanel.Children.Add(card);
             _readerBlockCards[block.Source.Id] = card;
             _originalCardBorders["reader:" + block.Source.Id] = WpfBrushes.Transparent;
+        }
+
+        SearchHint.Visibility = string.IsNullOrEmpty(ReaderSearchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+        SearchTools.Visibility = query.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SearchCount.Text = _matches.Count == 0 ? "0/0" : $"1/{_matches.Count}";
+        if (_matches.Count > 0) MoveToMatch(1);
+        if (query.Length > 0 && ReaderContentPanel.Children.Count == 0)
+        {
+            ReaderContentPanel.Children.Add(new TextBlock
+            {
+                Text = "没有匹配的段落。请更换关键词或清空搜索框。",
+                Foreground = primaryBrush,
+                Margin = new Thickness(10),
+                TextWrapping = TextWrapping.Wrap
+            });
         }
     }
 
@@ -604,8 +708,8 @@ public partial class OverlayWindow : Window
         var isList = block.Source.Kind == DocumentBlockKind.ListItem;
         var isBold = isHeading || block.Source.IsBold;
 
-        var sourceSize = isHeading ? 22.0 : 14.5;
-        var translatedSize = isHeading ? 21.0 : 15.0;
+        var translatedSize = _overlaySettings.ReaderFontSize * (isHeading ? 1.36 : 1.0);
+        var sourceSize = translatedSize * 0.95;
 
         var sourceTb = new TextBlock
         {
@@ -615,7 +719,7 @@ public partial class OverlayWindow : Window
             FontSize = sourceSize,
             FontWeight = isBold ? FontWeights.Bold : FontWeights.Normal,
             TextWrapping = TextWrapping.Wrap,
-            LineHeight = sourceSize * (isHeading ? 1.3 : 1.52)
+            LineHeight = sourceSize * (isHeading ? 1.32 : _overlaySettings.ReaderLineSpacing)
         };
 
         var translatedTb = new TextBlock
@@ -626,11 +730,22 @@ public partial class OverlayWindow : Window
             FontSize = translatedSize,
             FontWeight = isBold ? FontWeights.Bold : FontWeights.Normal,
             TextWrapping = TextWrapping.Wrap,
-            LineHeight = translatedSize * (isHeading ? 1.35 : 1.58)
+            LineHeight = translatedSize * (isHeading ? 1.35 : _overlaySettings.ReaderLineSpacing)
         };
 
         UIElement bodyContent;
-        if (_sideBySideReader)
+        var hasTranslation = !block.IsSkipped && !string.IsNullOrWhiteSpace(translatedText);
+        if (_overlaySettings.ReaderLayout != ReaderLayout.TranslationOnly || !hasTranslation) HighlightMatches(sourceTb);
+        if (hasTranslation) HighlightMatches(translatedTb);
+        if (!hasTranslation)
+        {
+            bodyContent = sourceTb;
+        }
+        else if (_overlaySettings.ReaderLayout == ReaderLayout.TranslationOnly)
+        {
+            bodyContent = translatedTb;
+        }
+        else if (_overlaySettings.ReaderLayout == ReaderLayout.Parallel)
         {
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -703,10 +818,15 @@ public partial class OverlayWindow : Window
         copyBilingualBtn.Click += (_, _) =>
             CopyToClipboardSafe($"{block.Source.SourceText}\n{translatedText}", "已复制双语段落");
 
+        toolbarButtons.Children.Add(BlockAction("原文", "复制原文", () => CopyToClipboardSafe(block.Source.SourceText, "已复制原文")));
+        toolbarButtons.Children.Add(BlockAction("重译", "仅重译本段，会调用翻译服务", () => RetranslateBlockRequested?.Invoke(this, block)));
         toolbarButtons.Children.Add(speakBtn);
         toolbarButtons.Children.Add(playFromHereBtn);
-        toolbarButtons.Children.Add(copyBtn);
-        toolbarButtons.Children.Add(copyBilingualBtn);
+        if (hasTranslation)
+        {
+            toolbarButtons.Children.Add(copyBtn);
+            toolbarButtons.Children.Add(copyBilingualBtn);
+        }
         hoverToolbar.Child = toolbarButtons;
 
         var contentGrid = new Grid();
@@ -738,6 +858,7 @@ public partial class OverlayWindow : Window
             Child = outerStack
         };
 
+        card.ContextMenu = CreateBlockMenu(block);
         var blockId = block.Source.Id;
         card.MouseEnter += (_, _) =>
         {
@@ -810,14 +931,6 @@ public partial class OverlayWindow : Window
         }
     }
 
-    private void OnWindowKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
-    {
-        if (e.Key == Key.Escape)
-        {
-            HideRequested?.Invoke(this, EventArgs.Empty);
-        }
-    }
-
     private void OnReaderHeaderMouseDown(object sender, MouseButtonEventArgs e)
     {
         if (e.ButtonState == MouseButtonState.Pressed && e.OriginalSource is DependencyObject dep)
@@ -845,7 +958,7 @@ public partial class OverlayWindow : Window
 
     private void OnReaderSearchChanged(object sender, TextChangedEventArgs e)
     {
-        if (_mode == OverlayRenderMode.BilingualReader)
+        if (_document != null && _mode == OverlayRenderMode.BilingualReader)
         {
             RenderBilingualReader();
             HighlightTtsBlock(_activeTtsBlockId);
@@ -854,10 +967,8 @@ public partial class OverlayWindow : Window
 
     private void OnToggleReaderLayoutClick(object sender, RoutedEventArgs e)
     {
-        _sideBySideReader = !_sideBySideReader;
-        LayoutStyleButton.Content = _sideBySideReader ? "左右对照" : "上下对照";
-        RenderBilingualReader();
-        HighlightTtsBlock(_activeTtsBlockId);
+        _overlaySettings.ReaderLayout = (ReaderLayout)(((int)_overlaySettings.ReaderLayout + 1) % 3);
+        ApplyReadingChange();
     }
 
     private void OnReaderPlayAllClick(object sender, RoutedEventArgs e) =>
@@ -870,8 +981,13 @@ public partial class OverlayWindow : Window
             Environment.NewLine + Environment.NewLine,
             _document.Blocks
                 .OrderBy(b => b.Source.ReadingOrder)
-                .Where(b => b.Source.IsTranslatable)
-                .Select(b => string.IsNullOrWhiteSpace(b.TranslatedText) ? b.Source.SourceText : b.TranslatedText));
+                .Where(b => b.Source.IsTranslatable && b.ErrorMessage is null && !b.IsSkipped)
+                .Select(b => b.TranslatedText));
+        if (string.IsNullOrWhiteSpace(all))
+        {
+            ToastMessageRequested?.Invoke(this, "没有可复制的译文");
+            return;
+        }
         CopyToClipboardSafe(all, "已复制全部译文");
     }
 

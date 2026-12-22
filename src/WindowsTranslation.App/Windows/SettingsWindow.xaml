@@ -2,9 +2,9 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Windows 窗口翻译 · 设置中心"
-        Width="760"
-        Height="640"
-        MinWidth="680"
+        Width="854"
+        Height="684"
+        MinWidth="756"
         MinHeight="560"
         WindowStartupLocation="CenterScreen"
         Background="#F8FAFC"
@@ -15,30 +15,44 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <TabControl Grid.Row="0" Background="White" BorderBrush="#E2E8F0">
-            <!-- Tab 1: DeepSeek Translation -->
-            <TabItem Header="翻译 (DeepSeek)" Padding="14,7">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16">
+        <TabControl x:Name="SettingsTabs" Grid.Row="0" TabStripPlacement="Left" Background="White" BorderBrush="#DEE6F2" Padding="8">
+            <TabControl.Resources>
+                <Style TargetType="TabItem">
+                    <Setter Property="MinWidth" Value="128" />
+                    <Setter Property="Foreground" Value="#465970" />
+                    <Setter Property="FontSize" Value="13" />
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="TabItem">
+                                <Border x:Name="Nav" Margin="0,2,10,3" Padding="14,12" CornerRadius="8" Background="Transparent">
+                                    <TextBlock x:Name="NavLabel" Text="{TemplateBinding Header}" />
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Nav" Property="Background" Value="#EDF2F8" />
+                                    </Trigger>
+                                    <Trigger Property="IsSelected" Value="True">
+                                        <Setter TargetName="Nav" Property="Background" Value="#DFEBFF" />
+                                        <Setter TargetName="NavLabel" Property="Foreground" Value="#164EB8" />
+                                        <Setter TargetName="NavLabel" Property="FontWeight" Value="SemiBold" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </TabControl.Resources>
+            <TabItem x:Name="TranslationTab" Header="翻译服务">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="14">
                     <StackPanel>
-                        <TextBlock Text="DeepSeek 翻译接口配置" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,12" />
-
+                        <TextBlock x:Name="WelcomeTitle" Text="翻译服务" FontSize="21" FontWeight="SemiBold" Foreground="#14243C" />
+                        <TextBlock Margin="0,6,0,20" Foreground="#516784" TextWrapping="Wrap"
+                                   Text="文字识别在本机完成。翻译时，识别出的文字会发送给下方配置的服务，可能产生费用。" />
+                        <TextBlock Text="01    连接 DeepSeek" FontWeight="SemiBold" FontSize="14" Foreground="#1D4ED8" Margin="0,0,0,6" />
                         <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="135" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="API Base URL" VerticalAlignment="Center" Margin="0,6" />
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="112" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                            <TextBlock Grid.Row="0" Grid.Column="0" Text="服务地址" VerticalAlignment="Center" Margin="0,6" />
                             <TextBox x:Name="DsBaseUrlBox" Grid.Row="0" Grid.Column="1" Height="30" Padding="8,4" Margin="0,5" />
 
                             <TextBlock Grid.Row="1" Grid.Column="0" Text="API Key" VerticalAlignment="Center" Margin="0,6" />
@@ -50,100 +64,108 @@
                                     <TextBox x:Name="DsApiKeyPlainBox" Height="30" Padding="8,4" Visibility="Collapsed" />
                                 </Grid>
                             </DockPanel>
+                        </Grid>
+                        <StackPanel Orientation="Horizontal" Margin="112,8,0,0">
+                            <Button x:Name="TestDeepSeekButton" Style="{StaticResource DialogSecondaryButtonStyle}"
+                                    Content="测试连接" Click="OnTestDeepSeekClick" />
+                            <TextBlock Text="可在 DeepSeek 开放平台创建 API Key" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="#516784" FontSize="12" />
+                        </StackPanel>
+                        <TextBlock x:Name="DeepSeekTestResultText" Margin="112,6,0,0" TextWrapping="Wrap" Foreground="#334155" />
 
-                            <TextBlock Grid.Row="2" Grid.Column="0" Text="模型 (Model)" VerticalAlignment="Center" Margin="0,6" />
-                            <ComboBox x:Name="DsModelCombo" Grid.Row="2" Grid.Column="1" Height="30" IsEditable="True" Margin="0,5">
-                                <ComboBoxItem Content="deepseek-chat" />
-                                <ComboBoxItem Content="deepseek-reasoner" />
-                            </ComboBox>
-
-                            <TextBlock Grid.Row="3" Grid.Column="0" Text="目标语言" VerticalAlignment="Center" Margin="0,6" />
-                            <ComboBox x:Name="DsTargetLangCombo" Grid.Row="3" Grid.Column="1" Height="30" IsEditable="True" Margin="0,5">
+                        <Border CornerRadius="8" Background="#F1F6FF" Margin="0,12,0,18" Padding="14">
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Style="{StaticResource DialogSecondaryButtonStyle}" VerticalAlignment="Center"
+                                        Content="检查模型" Click="OnOpenOcr" />
+                                <StackPanel>
+                                    <TextBlock Text="02    本地文字识别" FontWeight="SemiBold" Foreground="#1D4ED8" FontSize="14" />
+                                    <TextBlock x:Name="QuickOcrStatus" TextWrapping="Wrap" Foreground="#384E68" Margin="0,5,12,0" />
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+                        <TextBlock Text="03    选择目标语言，试一次框选翻译" FontWeight="SemiBold" FontSize="14" Foreground="#1D4ED8" Margin="0,0,0,6" />
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="112" /><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <TextBlock Grid.Row="0" Grid.Column="0" Text="目标语言" VerticalAlignment="Center" Margin="0,6" />
+                            <ComboBox x:Name="DsTargetLangCombo" Grid.Row="0" Grid.Column="1" Height="30" IsEditable="True" Margin="0,5">
                                 <ComboBoxItem Content="简体中文" />
                                 <ComboBoxItem Content="繁體中文" />
                                 <ComboBoxItem Content="English" />
                                 <ComboBoxItem Content="日本語" />
                                 <ComboBoxItem Content="한국어" />
                             </ComboBox>
-
-                            <TextBlock Grid.Row="4" Grid.Column="0" Text="自定义提示词" VerticalAlignment="Top" Margin="0,10,0,6" />
-                            <TextBox x:Name="DsCustomPromptBox" Grid.Row="4" Grid.Column="1" Height="74" Padding="8,6" Margin="0,5"
-                                     AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" />
-
-                            <TextBlock Grid.Row="5" Grid.Column="0" Text="最大并发 (1-8)" VerticalAlignment="Center" Margin="0,6" />
-                            <StackPanel Grid.Row="5" Grid.Column="1" Orientation="Horizontal" Margin="0,5">
-                                <Slider x:Name="DsConcurrencySlider" Width="220" Minimum="1" Maximum="8" IsSnapToTickEnabled="True" TickFrequency="1"
-                                        VerticalAlignment="Center" ValueChanged="OnSliderLabelRefresh" />
-                                <TextBlock x:Name="DsConcurrencyValueText" Margin="10,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" />
-                            </StackPanel>
-
-                            <TextBlock Grid.Row="6" Grid.Column="0" Text="单批字符上限" VerticalAlignment="Center" Margin="0,6" />
-                            <StackPanel Grid.Row="6" Grid.Column="1" Orientation="Horizontal" Margin="0,5">
-                                <Slider x:Name="DsBatchCharsSlider" Width="220" Minimum="400" Maximum="6000" IsSnapToTickEnabled="True" TickFrequency="200"
-                                        VerticalAlignment="Center" ValueChanged="OnSliderLabelRefresh" />
-                                <TextBlock x:Name="DsBatchCharsValueText" Margin="10,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" />
-                            </StackPanel>
-
-                            <TextBlock Grid.Row="7" Grid.Column="0" Text="超时时间 (秒)" VerticalAlignment="Center" Margin="0,6" />
-                            <StackPanel Grid.Row="7" Grid.Column="1" Orientation="Horizontal" Margin="0,5">
-                                <Slider x:Name="DsTimeoutSlider" Width="220" Minimum="10" Maximum="180" IsSnapToTickEnabled="True" TickFrequency="5"
-                                        VerticalAlignment="Center" ValueChanged="OnSliderLabelRefresh" />
-                                <TextBlock x:Name="DsTimeoutValueText" Margin="10,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" />
-                            </StackPanel>
+                            <Button Grid.Column="2" Margin="12,4,0,4" x:Name="TryRegionButton" Content="保存并框选" Click="OnTryRegion"
+                                    Style="{StaticResource DialogPrimaryButtonStyle}" />
                         </Grid>
+                        <TextBlock Text="框选时按 Esc 可取消。朗读为可选功能，可在「语音朗读」中配置。" Foreground="#516784" TextWrapping="Wrap" Margin="0,6,0,18" />
+                        <Expander Header="高级设置  ·  模型、提示词、并发与缓存" Foreground="#334155">
+                            <StackPanel Margin="0,12,0,0">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="135" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="模型 (Model)" VerticalAlignment="Center" Margin="0,6" />
+                                    <ComboBox x:Name="DsModelCombo" Grid.Row="0" Grid.Column="1" Height="30" IsEditable="True" Margin="0,5">
+                                        <ComboBoxItem Content="deepseek-chat" />
+                                        <ComboBoxItem Content="deepseek-reasoner" />
+                                    </ComboBox>
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="自定义提示词" VerticalAlignment="Top" Margin="0,10,0,6" />
+                                    <TextBox x:Name="DsCustomPromptBox" Grid.Row="1" Grid.Column="1" Height="74" Padding="8,6" Margin="0,5"
+                                             AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" />
 
-                        <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,14,0,0">
-                            <StackPanel>
-                                <StackPanel Orientation="Horizontal">
-                                    <Button x:Name="TestDeepSeekButton" Style="{StaticResource DialogPrimaryButtonStyle}"
-                                            Content="测试 DeepSeek 连接" Click="OnTestDeepSeekClick" />
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="最大并发 (1-8)" VerticalAlignment="Center" Margin="0,6" />
+                                    <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Margin="0,5">
+                                        <Slider x:Name="DsConcurrencySlider" Width="220" Minimum="1" Maximum="8" IsSnapToTickEnabled="True" TickFrequency="1"
+                                                VerticalAlignment="Center" ValueChanged="OnSliderLabelRefresh" />
+                                        <TextBlock x:Name="DsConcurrencyValueText" Margin="10,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                    </StackPanel>
+
+                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="单批字符上限" VerticalAlignment="Center" Margin="0,6" />
+                                    <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Margin="0,5">
+                                        <Slider x:Name="DsBatchCharsSlider" Width="220" Minimum="400" Maximum="6000" IsSnapToTickEnabled="True" TickFrequency="200"
+                                                VerticalAlignment="Center" ValueChanged="OnSliderLabelRefresh" />
+                                        <TextBlock x:Name="DsBatchCharsValueText" Margin="10,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                    </StackPanel>
+
+                                    <TextBlock Grid.Row="4" Grid.Column="0" Text="超时时间 (秒)" VerticalAlignment="Center" Margin="0,6" />
+                                    <StackPanel Grid.Row="4" Grid.Column="1" Orientation="Horizontal" Margin="0,5">
+                                        <Slider x:Name="DsTimeoutSlider" Width="220" Minimum="10" Maximum="180" IsSnapToTickEnabled="True" TickFrequency="5"
+                                                VerticalAlignment="Center" ValueChanged="OnSliderLabelRefresh" />
+                                        <TextBlock x:Name="DsTimeoutValueText" Margin="10,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                    </StackPanel>
+                                </Grid>
+                                <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
                                     <Button x:Name="ClearCacheButton" Style="{StaticResource DialogSecondaryButtonStyle}"
-                                            Content="清空翻译缓存" Margin="10,0,0,0" Click="OnClearCacheClick" />
+                                            Content="清空翻译缓存" Click="OnClearCacheClick" />
                                     <TextBlock x:Name="CacheCountText" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="#475569" />
                                 </StackPanel>
-                                <TextBlock x:Name="DeepSeekTestResultText" Margin="0,8,0,0" TextWrapping="Wrap" Foreground="#334155" />
                             </StackPanel>
-                        </Border>
+                        </Expander>
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>
 
             <!-- Tab 2: Doubao TTS 3.0 -->
-            <TabItem Header="语音朗读 (豆包 TTS 3.0)" Padding="14,7">
+            <TabItem Header="语音朗读" Padding="14,7">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16">
                     <StackPanel>
                         <TextBlock Text="豆包大模型语音合成 3.0 配置" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,12" />
 
                         <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="135" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="135" /><ColumnDefinition /></Grid.ColumnDefinitions>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
-
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="Endpoint" VerticalAlignment="Center" Margin="0,5" />
-                            <TextBox x:Name="TtsEndpointBox" Grid.Row="0" Grid.Column="1" Height="30" Padding="8,4" Margin="0,4" />
-
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="鉴权模式" VerticalAlignment="Center" Margin="0,5" />
-                            <ComboBox x:Name="TtsAuthModeCombo" Grid.Row="1" Grid.Column="1" Height="30" Margin="0,4" SelectionChanged="OnTtsAuthModeChanged">
-                                <ComboBoxItem Content="API Key (x-api-key)" Tag="ApiKeyV3" />
-                                <ComboBoxItem Content="AppId + AccessKey (V3)" Tag="AppIdAccessKeyV3" />
-                            </ComboBox>
-
-                            <TextBlock x:Name="TtsApiKeyLabel" Grid.Row="2" Grid.Column="0" Text="API Key" VerticalAlignment="Center" Margin="0,5" />
-                            <DockPanel x:Name="TtsApiKeyRow" Grid.Row="2" Grid.Column="1" Margin="0,4">
+                            <TextBlock x:Name="TtsApiKeyLabel" Grid.Row="0" Grid.Column="0" Text="API Key" VerticalAlignment="Center" Margin="0,5" />
+                            <DockPanel x:Name="TtsApiKeyRow" Grid.Row="0" Grid.Column="1" Margin="0,4">
                                 <CheckBox x:Name="ShowTtsSecretCheck" DockPanel.Dock="Right" Content="显示" VerticalAlignment="Center" Margin="8,0,0,0"
                                           Checked="OnToggleTtsSecretVisibility" Unchecked="OnToggleTtsSecretVisibility" />
                                 <Grid>
@@ -152,54 +174,75 @@
                                 </Grid>
                             </DockPanel>
 
-                            <TextBlock x:Name="TtsAppIdLabel" Grid.Row="3" Grid.Column="0" Text="App ID" VerticalAlignment="Center" Margin="0,5" />
-                            <TextBox x:Name="TtsAppIdBox" Grid.Row="3" Grid.Column="1" Height="30" Padding="8,4" Margin="0,4" />
-
-                            <TextBlock x:Name="TtsAccessKeyLabel" Grid.Row="4" Grid.Column="0" Text="Access Key" VerticalAlignment="Center" Margin="0,5" />
-                            <Grid x:Name="TtsAccessKeyRow" Grid.Row="4" Grid.Column="1" Margin="0,4">
-                                <PasswordBox x:Name="TtsAccessKeyPasswordBox" Height="30" Padding="8,4" />
-                                <TextBox x:Name="TtsAccessKeyPlainBox" Height="30" Padding="8,4" Visibility="Collapsed" />
-                            </Grid>
-
-                            <TextBlock Grid.Row="5" Grid.Column="0" Text="模型 / Resource ID" VerticalAlignment="Center" Margin="0,5" ToolTip="语音合成 3.0 填 doubao-seed-tts-3.0（无需 Resource ID）；旧版 2.0/1.0 填 seed-tts-2.0 或 seed-tts-1.0" />
-                            <TextBox x:Name="TtsResourceIdBox" Grid.Row="5" Grid.Column="1" Height="30" Padding="8,4" Margin="0,4" />
-
-                            <TextBlock Grid.Row="6" Grid.Column="0" Text="音色 (Speaker)" VerticalAlignment="Center" Margin="0,5" />
-                            <ComboBox x:Name="TtsSpeakerCombo" Grid.Row="6" Grid.Column="1" Height="30" IsEditable="True" Margin="0,4"
+                            <TextBlock Grid.Row="1" Grid.Column="0" Text="音色 (Speaker)" VerticalAlignment="Center" Margin="0,5" />
+                            <ComboBox x:Name="TtsSpeakerCombo" Grid.Row="1" Grid.Column="1" Height="30" IsEditable="True" Margin="0,4"
                                       SelectionChanged="OnTtsSpeakerPresetSelected" />
 
-                            <TextBlock Grid.Row="7" Grid.Column="0" Text="采样率 (Hz)" VerticalAlignment="Center" Margin="0,5" />
-                            <ComboBox x:Name="TtsSampleRateCombo" Grid.Row="7" Grid.Column="1" Height="30" Margin="0,4">
-                                <ComboBoxItem Content="8000" />
-                                <ComboBoxItem Content="16000" />
-                                <ComboBoxItem Content="22050" />
-                                <ComboBoxItem Content="24000" />
-                                <ComboBoxItem Content="32000" />
-                                <ComboBoxItem Content="44100" />
-                                <ComboBoxItem Content="48000" />
-                            </ComboBox>
-
-                            <TextBlock Grid.Row="8" Grid.Column="0" Text="语速 (-50 ~ 100)" VerticalAlignment="Center" Margin="0,5" />
-                            <StackPanel Grid.Row="8" Grid.Column="1" Orientation="Horizontal" Margin="0,4">
+                            <TextBlock Grid.Row="2" Grid.Column="0" Text="语速 (-50 ~ 100)" VerticalAlignment="Center" Margin="0,5" />
+                            <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Margin="0,4">
                                 <Slider x:Name="TtsSpeechRateSlider" Width="220" Minimum="-50" Maximum="100" IsSnapToTickEnabled="True" TickFrequency="5"
                                         VerticalAlignment="Center" ValueChanged="OnSliderLabelRefresh" />
                                 <TextBlock x:Name="TtsSpeechRateValueText" Margin="10,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" />
                             </StackPanel>
 
-                            <TextBlock Grid.Row="9" Grid.Column="0" Text="音量 (-50 ~ 100)" VerticalAlignment="Center" Margin="0,5" />
-                            <StackPanel Grid.Row="9" Grid.Column="1" Orientation="Horizontal" Margin="0,4">
+                            <TextBlock Grid.Row="3" Grid.Column="0" Text="音量 (-50 ~ 100)" VerticalAlignment="Center" Margin="0,5" />
+                            <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Margin="0,4">
                                 <Slider x:Name="TtsLoudnessSlider" Width="220" Minimum="-50" Maximum="100" IsSnapToTickEnabled="True" TickFrequency="5"
                                         VerticalAlignment="Center" ValueChanged="OnSliderLabelRefresh" />
                                 <TextBlock x:Name="TtsLoudnessValueText" Margin="10,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" />
                             </StackPanel>
 
-                            <TextBlock Grid.Row="10" Grid.Column="0" Text="默认朗读内容" VerticalAlignment="Center" Margin="0,5" />
-                            <ComboBox x:Name="TtsDefaultContentCombo" Grid.Row="10" Grid.Column="1" Height="30" Margin="0,4">
+                            <TextBlock Grid.Row="4" Grid.Column="0" Text="默认朗读内容" VerticalAlignment="Center" Margin="0,5" />
+                            <ComboBox x:Name="TtsDefaultContentCombo" Grid.Row="4" Grid.Column="1" Height="30" Margin="0,4">
                                 <ComboBoxItem Content="仅朗读译文" Tag="TranslatedText" />
                                 <ComboBoxItem Content="仅朗读原文" Tag="SourceText" />
                                 <ComboBoxItem Content="双语交替朗读" Tag="Bilingual" />
                             </ComboBox>
                         </Grid>
+                        <Expander x:Name="TtsAdvanced" Header="高级连接设置  ·  旧版鉴权、接口地址与采样率" Margin="0,16,0,0">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="135" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <TextBlock Grid.Row="0" Grid.Column="0" Text="鉴权模式" VerticalAlignment="Center" Margin="0,5" />
+                                <ComboBox x:Name="TtsAuthModeCombo" Grid.Row="0" Grid.Column="1" Height="30" Margin="0,4" SelectionChanged="OnTtsAuthModeChanged">
+                                    <ComboBoxItem Content="API Key (x-api-key)" Tag="ApiKeyV3" />
+                                    <ComboBoxItem Content="AppId + AccessKey (V3)" Tag="AppIdAccessKeyV3" />
+                                </ComboBox>
+
+                                <TextBlock x:Name="TtsAppIdLabel" Grid.Row="1" Grid.Column="0" Text="App ID" VerticalAlignment="Center" Margin="0,5" />
+                                <TextBox x:Name="TtsAppIdBox" Grid.Row="1" Grid.Column="1" Height="30" Padding="8,4" Margin="0,4" />
+
+                                <TextBlock x:Name="TtsAccessKeyLabel" Grid.Row="2" Grid.Column="0" Text="Access Key" VerticalAlignment="Center" Margin="0,5" />
+                                <Grid x:Name="TtsAccessKeyRow" Grid.Row="2" Grid.Column="1" Margin="0,4">
+                                    <PasswordBox x:Name="TtsAccessKeyPasswordBox" Height="30" Padding="8,4" />
+                                    <TextBox x:Name="TtsAccessKeyPlainBox" Height="30" Padding="8,4" Visibility="Collapsed" />
+                                </Grid>
+
+                                <TextBlock Grid.Row="3" Grid.Column="0" Text="Endpoint" VerticalAlignment="Center" Margin="0,5" />
+                                <TextBox x:Name="TtsEndpointBox" Grid.Row="3" Grid.Column="1" Height="30" Padding="8,4" Margin="0,4" />
+
+                                <TextBlock Grid.Row="4" Grid.Column="0" Text="模型 / Resource ID" VerticalAlignment="Center" Margin="0,5" ToolTip="语音合成 3.0 填 doubao-seed-tts-3.0（无需 Resource ID）；旧版 2.0/1.0 填 seed-tts-2.0 或 seed-tts-1.0" />
+                                <TextBox x:Name="TtsResourceIdBox" Grid.Row="4" Grid.Column="1" Height="30" Padding="8,4" Margin="0,4" />
+
+                                <TextBlock Grid.Row="5" Grid.Column="0" Text="采样率 (Hz)" VerticalAlignment="Center" Margin="0,5" />
+                                <ComboBox x:Name="TtsSampleRateCombo" Grid.Row="5" Grid.Column="1" Height="30" Margin="0,4">
+                                    <ComboBoxItem Content="8000" />
+                                    <ComboBoxItem Content="16000" />
+                                    <ComboBoxItem Content="22050" />
+                                    <ComboBoxItem Content="24000" />
+                                    <ComboBoxItem Content="32000" />
+                                    <ComboBoxItem Content="44100" />
+                                    <ComboBoxItem Content="48000" />
+                                </ComboBox>
+                            </Grid>
+                        </Expander>
 
                         <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,14,0,0">
                             <StackPanel>
@@ -213,7 +256,7 @@
             </TabItem>
 
             <!-- Tab 3: OCR & Layout -->
-            <TabItem Header="OCR 与排版" Padding="14,7">
+            <TabItem x:Name="OcrTab" Header="文字识别" Padding="14,7">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16">
                     <StackPanel>
                         <TextBlock Text="本地 OCR 引擎配置" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,12" />
@@ -274,7 +317,29 @@
             </TabItem>
 
             <!-- Tab 4: Overlay & Hotkeys -->
-            <TabItem Header="覆盖层与快捷键" Padding="14,7">
+            <TabItem Header="悬浮条">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="18">
+                    <StackPanel>
+                        <TextBlock Text="悬浮条" FontSize="21" FontWeight="SemiBold" Foreground="#14243C" />
+                        <TextBlock Text="拖动「译」标记调整位置。点击 ••• 可随时展开全部工具。" Foreground="#516784" Margin="0,6,0,24" />
+                        <TextBlock Text="布局与位置" FontWeight="SemiBold" Foreground="#1D4ED8" FontSize="14" />
+                        <CheckBox x:Name="BarExpanded" Content="默认展开第二行工具" Margin="0,16,0,0" />
+                        <CheckBox x:Name="BarSnap" Content="拖动到屏幕边缘时自动吸附" Margin="0,16,0,0" />
+                        <CheckBox x:Name="BarIdle" Content="空闲 6 秒后收起，移入鼠标时展开" Margin="0,16,0,0" />
+                        <StackPanel Orientation="Horizontal" Margin="0,18,0,0">
+                            <TextBlock Text="不透明度" VerticalAlignment="Center" />
+                            <Slider x:Name="BarOpacity" Minimum="0.55" Maximum="1" TickFrequency="0.05" IsSnapToTickEnabled="True" Width="210" Margin="18,0" />
+                            <TextBlock Text="{Binding Value, ElementName=BarOpacity, StringFormat={}{0:P0}}" />
+                        </StackPanel>
+                        <Separator Margin="0,24" />
+                        <TextBlock Text="固定到第一行" FontWeight="SemiBold" Foreground="#1D4ED8" FontSize="14" />
+                        <TextBlock Text="未固定的工具会保留在第二行。" Foreground="#516784" Margin="0,6,0,2" />
+                        <CheckBox x:Name="BarPinPlay" Content="朗读 / 暂停" Margin="0,14,0,0" />
+                        <CheckBox x:Name="BarPinVisibility" Content="显示 / 隐藏覆盖层" Margin="0,14,0,0" />
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+            <TabItem x:Name="HotkeysTab" Header="覆盖与快捷键" Padding="14,7">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16">
                     <StackPanel>
                         <TextBlock Text="覆盖层显示偏好" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,12" />
@@ -340,6 +405,12 @@
                                        Foreground="#0F172A" VerticalAlignment="Center" />
                         </DockPanel>
 
+                        <WrapPanel Margin="0,0,0,12">
+                            <Button Style="{StaticResource DialogSecondaryButtonStyle}" Padding="10,5" Content="浏览器" Tag="Ctrl+Alt+" Click="OnPreset" />
+                            <Button Style="{StaticResource DialogSecondaryButtonStyle}" Padding="10,5" Content="办公" Tag="Alt+Shift+" Margin="8,0" Click="OnPreset" />
+                            <Button Style="{StaticResource DialogSecondaryButtonStyle}" Padding="10,5" Content="游戏" Tag="Ctrl+" Click="OnPreset" />
+                            <TextBlock Margin="12,0,0,0" Text="选择预设后可逐项修改，保存后生效。" VerticalAlignment="Center" Foreground="#516784" FontSize="12" />
+                        </WrapPanel>
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="150" />
@@ -386,7 +457,11 @@
                 <Button Style="{StaticResource DialogSecondaryButtonStyle}" Content="取消" Width="88" Margin="0,0,10,0" Click="OnCancelClick" />
                 <Button Style="{StaticResource DialogPrimaryButtonStyle}" Content="保存并生效" Width="116" Click="OnSaveClick" />
             </StackPanel>
-            <TextBlock x:Name="SettingsPathText" Foreground="#64748B" FontSize="11.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                <TextBlock x:Name="SaveErrorText" Foreground="#B91C1C" TextWrapping="Wrap" MaxHeight="64"
+                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Visibility="Collapsed" />
+                <TextBlock x:Name="SettingsPathText" Foreground="#64748B" FontSize="11.5" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
         </DockPanel>
     </Grid>
 </Window>
