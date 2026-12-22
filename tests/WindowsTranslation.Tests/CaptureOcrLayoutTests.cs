@@ -143,6 +143,39 @@ public sealed class CaptureOcrLayoutTests
     }
 
     [Fact]
+    public async Task RapidOcr_DarkParagraphStaysReadableAcrossUpscaleThreshold()
+    {
+        string[] rows =
+        [
+            "A guide to reading on Windows",
+            "Welcome to the translation test.",
+            "Open the settings window and choose a language.",
+            "When you finish reading, you can hide the overlay.",
+            "Press the stop button if you need to stop translation.",
+            "Changing the language will update the next document.",
+            "Keep the original text close to the translated text.",
+            "You can also use the search box to find a word.",
+            "Thank you for trying this example."
+        ];
+        using var engine = new RapidOcrOnnxEngine();
+        using var typeface = SKTypeface.FromFamilyName("Microsoft YaHei UI");
+        using var font = new SKFont(typeface, 20);
+        using var paint = new SKPaint { Color = SKColors.White, IsAntialias = true };
+        foreach (var width in new[] { 879, 880 })
+        {
+            using var bitmap = new SKBitmap(width, 460);
+            using var canvas = new SKCanvas(bitmap);
+            canvas.Clear(new SKColor(21, 24, 29));
+            for (var i = 0; i < rows.Length; i++)
+                canvas.DrawText(rows[i], 26, 46 + i * 31, SKTextAlign.Left, font, paint);
+
+            var result = await engine.RecognizeAsync(ImageMetricsHelper.EncodePng(bitmap));
+            Assert.InRange(result.Lines.Count, rows.Length - 1, rows.Length + 3);
+            Assert.Contains(result.Lines, l => l.Text.Contains("translation test", StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    [Fact]
     public async Task WinRtOcrEngine_RecognizesSyntheticTextWhenAvailable()
     {
         var engine = new WinRtOcrEngine("en-US");

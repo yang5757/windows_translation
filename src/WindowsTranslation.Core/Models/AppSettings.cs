@@ -43,6 +43,20 @@ public sealed class OcrSettings
 
 public sealed class OverlaySettings
 {
+    public bool ToolbarExpanded { get; set; }
+    public bool ToolbarAutoCollapse { get; set; }
+    public bool ToolbarSnap { get; set; } = true;
+    public bool PinPlayback { get; set; } = true;
+    public bool PinVisibility { get; set; }
+    public double ToolbarOpacity { get; set; } = 1;
+    public int? ToolbarX { get; set; }
+    public int? ToolbarY { get; set; }
+    public string[] FavoriteApps { get; set; } = [];
+    public int ReaderFontSize { get; set; } = 16;
+    public double ReaderLineSpacing { get; set; } = 1.6;
+    public int ReaderWidth { get; set; } = 880;
+    public ReaderTheme ReaderTheme { get; set; }
+    public ReaderLayout ReaderLayout { get; set; }
     public OverlayRenderMode DefaultMode { get; set; } = OverlayRenderMode.InPlaceOverlay;
     public bool AutoSuggestBilingualReader { get; set; } = true;
     public bool AutoFollowEnabled { get; set; } = false;
@@ -50,8 +64,16 @@ public sealed class OverlaySettings
     public double OverlayOpacity { get; set; } = 0.96;
     public string ReaderFontFamily { get; set; } = "Microsoft YaHei UI";
 
-    public OverlaySettings Clone() => (OverlaySettings)MemberwiseClone();
+    public OverlaySettings Clone()
+    {
+        var copy = (OverlaySettings)MemberwiseClone();
+        copy.FavoriteApps = [.. FavoriteApps];
+        return copy;
+    }
 }
+
+public enum ReaderTheme { Automatic, Light, Dark }
+public enum ReaderLayout { Stacked, Parallel, TranslationOnly }
 
 public sealed class HotkeySettings
 {
@@ -104,6 +126,11 @@ public sealed class AppSettings
         DoubaoTts.LoudnessRate = Math.Clamp(DoubaoTts.LoudnessRate, -50, 100);
 
         Overlay.AutoFollowDebounceMs = Math.Clamp(Overlay.AutoFollowDebounceMs, 250, 5000);
+        Overlay.FavoriteApps ??= [];
+        Overlay.ToolbarOpacity = Math.Clamp(Overlay.ToolbarOpacity, 0.55, 1);
+        Overlay.ReaderFontSize = Math.Clamp(Overlay.ReaderFontSize, 12, 28);
+        Overlay.ReaderLineSpacing = Math.Clamp(Overlay.ReaderLineSpacing, 1.3, 2.1);
+        Overlay.ReaderWidth = Math.Clamp(Overlay.ReaderWidth, 560, 1440);
         Overlay.OverlayOpacity = Math.Clamp(Overlay.OverlayOpacity, 0.4, 1.0);
     }
 }

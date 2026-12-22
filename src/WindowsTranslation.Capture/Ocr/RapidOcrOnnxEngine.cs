@@ -118,17 +118,20 @@ public sealed class RapidOcrOnnxEngine : IOcrEngine, IDisposable
                     }
                 }
 
-                var options = CreateAdaptiveDesktopOcrOptions(workBitmap.Width, workBitmap.Height);
-                RapidOcrNet.OcrResult raw;
-                lock (_sync)
+                var lines = Detect(workBitmap, origWidth, origHeight, 1.0 / upscale, ct);
+                // Enlarging a paragraph can split individual lines into many short word boxes.
+                // Retry only suspect crops and keep the native pass only if it retains the text.
+                if (upscaledBitmap is not null && lines.Count >= 12
+                    && lines.Count(l => l.Text.Length <= 10) * 2 >= lines.Count)
                 {
-                    ObjectDisposedException.ThrowIf(_disposed, this);
-                    ct.ThrowIfCancellationRequested();
-                    var engine = EnsureInitializedLocked();
-                    raw = engine.Detect(workBitmap, options);
+                    var native = Detect(bitmap, origWidth, origHeight, 1, ct);
+                    if (native.Count * 2 <= lines.Count &&
+                        native.Sum(l => l.Text.Length) >= 0.8 * lines.Sum(l => l.Text.Length))
+                    {
+                        lines = native;
+                    }
                 }
 
-                var lines = ConvertBlocks(raw.TextBlocks, origWidth, origHeight, 1.0 / upscale);
                 sw.Stop();
                 return new CoreOcrResult(lines, OcrEngineKind.RapidOcrOnnx, sw.Elapsed);
             }
@@ -137,6 +140,20 @@ public sealed class RapidOcrOnnxEngine : IOcrEngine, IDisposable
                 upscaledBitmap?.Dispose();
             }
         }, ct);
+    }
+
+    private IReadOnlyList<CoreOcrLine> Detect(SKBitmap image, int width, int height, double scale, CancellationToken ct)
+    {
+        var options = CreateAdaptiveDesktopOcrOptions(image.Width, image.Height);
+        RapidOcrNet.OcrResult raw;
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            ct.ThrowIfCancellationRequested();
+            raw = EnsureInitializedLocked().Detect(image, options);
+        }
+        ct.ThrowIfCancellationRequested();
+        return ConvertBlocks(raw.TextBlocks, width, height, scale);
     }
 
     private static RapidOcrOptions CreateAdaptiveDesktopOcrOptions(int width, int height)

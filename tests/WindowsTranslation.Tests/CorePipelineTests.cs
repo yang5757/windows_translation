@@ -44,7 +44,7 @@ public sealed class CorePipelineTests
         public LayoutDocument Analyze(byte[] pngBytes, int width, int height, OcrResult ocrResult) => doc;
     }
 
-    private sealed class StubTranslator : ITranslationProvider
+    private sealed class StubTranslator(bool omitLast = false, bool fail = false) : ITranslationProvider
     {
         public int CallCount { get; private set; }
 
@@ -54,7 +54,9 @@ public sealed class CorePipelineTests
             CancellationToken ct = default)
         {
             CallCount++;
+            if (fail) throw new InvalidOperationException("API Key 未配置");
             var dict = items.ToDictionary(i => i.BlockId, i => $"ZH:{i.SourceText}");
+            if (omitLast) dict.Remove(items[^1].BlockId);
             return Task.FromResult(new TranslationBatchResult(dict));
         }
 
@@ -95,6 +97,133 @@ public sealed class CorePipelineTests
         Assert.Equal(2, second.CacheHits);
         Assert.Equal(0, second.ApiCalls);
         Assert.Equal(1, translator.CallCount);
+    }
+
+    private sealed class ProgressLog : IProgress<PipelineProgress>
+    {
+        public List<PipelineProgress> Entries { get; } = [];
+        public CancellationTokenSource? CancelAtRecognition { get; init; }
+        public void Report(PipelineProgress value)
+        {
+            Entries.Add(value);
+            if (value.Stage == PipelineStage.Recognizing) CancelAtRecognition?.Cancel();
+        }
+    }
+
+    private static TranslationPipeline CreatePipeline(ITranslationProvider translator, params string[] texts)
+    {
+        var capture = new CaptureResult(true, [1], 800, 600, new PixelRect(0, 0, 800, 600), DpiScale.Identity, 123, "Test", 42);
+        var blocks = texts.Select((text, i) => new DocumentBlock(i.ToString(), DocumentBlockKind.Paragraph,
+            new PixelRect(0, i * 30, 600, 28), text, null, ColorRgb.Black, ColorRgb.White, 16, false, i)).ToList();
+        return new TranslationPipeline(new StubCaptureService(capture),
+            new StubOcrFactory(new OcrResult([], OcrEngineKind.WinRtOcr, TimeSpan.Zero)),
+            new StubLayoutAnalyzer(new LayoutDocument(blocks, 800, 600, ColorRgb.Black, ColorRgb.White, true, false)),
+            translator, new InMemoryCache());
+    }
+
+    [Theory]
+    [InlineData("Bonjour le monde", "English")]
+    [InlineData("Guten Morgen", "English")]
+    [InlineData("設定を変更する", "简体中文")]
+    [InlineData("欢迎回来", "繁體中文")]
+    public void ForeignTextIsNotSkipped(string text, string language) =>
+        Assert.False(TranslationPipeline.ShouldSkipTranslation(text, language));
+
+    [Fact]
+    public async Task SameLanguageIsNotACacheHit()
+    {
+        var pipeline = CreatePipeline(new StubTranslator(), "欢迎回来");
+        var doc = await pipeline.ExecuteAsync(new CaptureRequest(CaptureMode.WholeWindow, 123), new AppSettings());
+        Assert.Equal(0, doc.CacheHits);
+        Assert.False(doc.Blocks.Single().FromCache);
+        Assert.Equal(0, doc.ApiCalls);
+    }
+
+    [Theory]
+    [InlineData("", "未检测到文字")]
+    [InlineData("Hello", "翻译失败")]
+    [InlineData("Hello|Good morning", "部分翻译失败")]
+    public async Task EmptyOrIncompleteTranslationIsNotSuccess(string input, string message)
+    {
+        var pipeline = CreatePipeline(new StubTranslator(omitLast: true), input.Split('|'));
+        var log = new ProgressLog();
+        await pipeline.ExecuteAsync(new CaptureRequest(CaptureMode.WholeWindow, 123), new AppSettings(), log);
+        Assert.NotEqual(PipelineStage.Completed, log.Entries[^1].Stage);
+        Assert.Contains(message, log.Entries[^1].Message);
+    }
+
+    [Fact]
+    public async Task ForcedRetranslationBypassesCacheAndSameLanguageButNotNumbers()
+    {
+        var translator = new StubTranslator();
+        var pipeline = CreatePipeline(translator, "Hello", "欢迎回来", "123");
+        var settings = new AppSettings();
+        var original = await pipeline.ExecuteAsync(new CaptureRequest(CaptureMode.WholeWindow, 123), settings);
+        var forced = await pipeline.TranslateCapturedImageAsync(original.Capture, settings, forceTranslation: true);
+        Assert.Equal(2, translator.CallCount);
+        Assert.Equal(0, forced.CacheHits);
+        Assert.Equal("ZH:Hello", forced.Blocks[0].TranslatedText);
+        Assert.Equal("ZH:欢迎回来", forced.Blocks[1].TranslatedText);
+        Assert.True(forced.Blocks[2].IsSkipped);
+    }
+
+    [Fact]
+    public async Task ProviderFailureWithSkippedTextIsStillFailure()
+    {
+        var pipeline = CreatePipeline(new StubTranslator(fail: true), "Hello", "欢迎回来");
+        var result = await pipeline.ExecuteAsync(new CaptureRequest(CaptureMode.WholeWindow, 123), new AppSettings());
+        Assert.Equal(PipelineStage.Failed, result.Completion.Stage);
+        Assert.Contains("API Key 未配置", result.Completion.Message);
+        Assert.Empty(result.Blocks[0].TranslatedText);
+        Assert.True(result.Blocks[1].IsSkipped);
+    }
+
+    [Fact]
+    public async Task CancellationDuringOcrCannotPublishSuccessEvenOnCacheHit()
+    {
+        using var cts = new CancellationTokenSource();
+        var pipeline = CreatePipeline(new StubTranslator(), "Hello");
+        var request = new CaptureRequest(CaptureMode.WholeWindow, 123);
+        await pipeline.ExecuteAsync(request, new AppSettings());
+        var log = new ProgressLog { CancelAtRecognition = cts };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            pipeline.ExecuteAsync(request, new AppSettings(), log, cts.Token));
+        Assert.DoesNotContain(log.Entries, p => p.Stage == PipelineStage.Completed);
+    }
+
+    [Fact]
+    public async Task SingleBlockRetryKeepsOtherResultsAndUpdatesCache()
+    {
+        var provider = new StubTranslator();
+        var pipeline = CreatePipeline(provider, "Hello", "Welcome");
+        var settings = new AppSettings();
+        var request = new CaptureRequest(CaptureMode.WholeWindow, 123);
+        await pipeline.ExecuteAsync(request, settings);
+        var original = await pipeline.ExecuteAsync(request, settings);
+        var fresh = await pipeline.RetranslateBlockAsync(original, original.Blocks[1], settings.DeepSeek);
+        Assert.Equal(1, fresh.CacheHits);
+        Assert.Same(original.Blocks[0], fresh.Blocks[0]);
+        Assert.False(fresh.Blocks[1].FromCache);
+        Assert.Equal("ZH:Welcome", fresh.Blocks[1].TranslatedText);
+        settings.DeepSeek.TargetLanguage = "English";
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            pipeline.RetranslateBlockAsync(original, original.Blocks[1], settings.DeepSeek));
+        Assert.Equal(2, provider.CallCount);
+    }
+
+    [Fact]
+    public async Task ExportSeparatesOriginalAndTranslationAndMarksFailures()
+    {
+        var pipeline = CreatePipeline(new StubTranslator(omitLast: true), "Welcome", "原文", "Goodbye");
+        var doc = await pipeline.ExecuteAsync(new CaptureRequest(CaptureMode.WholeWindow, 123), new AppSettings());
+        var md = ReadingExport.Format(doc, translationOnly: false, markdown: true);
+        Assert.Contains("Welcome" + Environment.NewLine + Environment.NewLine + "> ZH:Welcome", md);
+        Assert.Equal(1, md.Split("原文").Length - 1);
+        Assert.Contains("Goodbye", md);
+        var txt = ReadingExport.Format(doc, translationOnly: true, markdown: false);
+        Assert.StartsWith("ZH:Welcome", txt);
+        Assert.DoesNotContain("Goodbye", txt);
+        Assert.Contains("本段翻译失败", txt);
     }
 
     [Fact]

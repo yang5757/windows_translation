@@ -49,29 +49,34 @@ public sealed class TranslationPipeline
         CaptureResult capture,
         AppSettings settings,
         IProgress<PipelineProgress>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool forceTranslation = false)
     {
+        ct.ThrowIfCancellationRequested();
         settings.Normalize();
 
         progress?.Report(new PipelineProgress(PipelineStage.Recognizing, "正在执行 OCR 文字识别..."));
         var ocrEngine = _ocrFactory.GetEngine(settings.Ocr);
         var ocrResult = await ocrEngine.RecognizeAsync(capture.PngBytes, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
 
         progress?.Report(new PipelineProgress(PipelineStage.AnalyzingLayout, "正在分析版面与段落层级..."));
         var layout = _layoutAnalyzer.Analyze(capture.PngBytes, capture.PixelWidth, capture.PixelHeight, ocrResult);
+        ct.ThrowIfCancellationRequested();
 
         var translatableBlocks = layout.Blocks.Where(b => b.IsTranslatable).ToList();
         var totalTranslatable = translatableBlocks.Count;
         var translations = new ConcurrentDictionary<string, (string Text, bool FromCache, string? Error)>();
         var uncachedItems = new List<TranslationBatchItem>();
         var cacheHits = 0;
+        var skipped = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var block in translatableBlocks)
         {
-            if (ShouldSkipTranslation(block.SourceText, settings.DeepSeek.TargetLanguage))
+            if (forceTranslation ? !block.SourceText.Any(char.IsLetter)
+                                 : ShouldSkipTranslation(block.SourceText, settings.DeepSeek.TargetLanguage))
             {
-                translations[block.Id] = (block.SourceText, true, null);
-                cacheHits++;
+                skipped.Add(block.Id);
                 continue;
             }
 
@@ -81,7 +86,7 @@ public sealed class TranslationPipeline
                 settings.DeepSeek.Model,
                 settings.DeepSeek.CustomPrompt);
 
-            if (_cache.TryGet(key, out var cached))
+            if (!forceTranslation && _cache.TryGet(key, out var cached))
             {
                 translations[block.Id] = (cached, true, null);
                 cacheHits++;
@@ -102,7 +107,7 @@ public sealed class TranslationPipeline
         if (uncachedItems.Count > 0)
         {
             var batches = BuildBatches(uncachedItems, settings.DeepSeek.MaxBatchChars);
-            var completedCount = cacheHits;
+            var completedCount = cacheHits + skipped.Count;
             progress?.Report(new PipelineProgress(
                 PipelineStage.Translating,
                 $"正在调用 DeepSeek 翻译 ({batches.Count} 批，缓存命中 {cacheHits}/{totalTranslatable})...",
@@ -119,6 +124,7 @@ public sealed class TranslationPipeline
                     var batchResult = await _translationProvider
                         .TranslateBatchAsync(batch, settings.DeepSeek, ct)
                         .ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
 
                     if (!string.IsNullOrWhiteSpace(batchResult.Warning))
                     {
@@ -140,7 +146,7 @@ public sealed class TranslationPipeline
                         }
                         else
                         {
-                            translations[item.BlockId] = (item.SourceText, false, "翻译结果缺失");
+                            translations[item.BlockId] = (string.Empty, false, "翻译结果缺失");
                         }
 
                         var done = Interlocked.Increment(ref completedCount);
@@ -160,7 +166,7 @@ public sealed class TranslationPipeline
                     warnings.Add(ex.Message);
                     foreach (var item in batch)
                     {
-                        translations[item.BlockId] = (item.SourceText, false, ex.Message);
+                        translations[item.BlockId] = (string.Empty, false, ex.Message);
                         Interlocked.Increment(ref completedCount);
                     }
                 }
@@ -173,11 +179,17 @@ public sealed class TranslationPipeline
             await Task.WhenAll(tasks).ConfigureAwait(false);
         }
 
+        ct.ThrowIfCancellationRequested();
         var resultBlocks = layout.Blocks.Select(block =>
         {
             if (!block.IsTranslatable)
             {
                 return new TranslatedBlock(block, string.Empty, false, null);
+            }
+
+            if (skipped.Contains(block.Id))
+            {
+                return new TranslatedBlock(block, block.SourceText, false) { IsSkipped = true };
             }
 
             return translations.TryGetValue(block.Id, out var t)
@@ -186,13 +198,7 @@ public sealed class TranslationPipeline
         }).ToList();
 
         var warningText = warnings.IsEmpty ? null : string.Join("; ", warnings.Distinct());
-        progress?.Report(new PipelineProgress(
-            PipelineStage.Completed,
-            $"翻译完成（{totalTranslatable} 段，缓存命中 {cacheHits}）",
-            totalTranslatable,
-            totalTranslatable));
-
-        return new TranslatedDocument(
+        var document = new TranslatedDocument(
             capture,
             layout,
             resultBlocks,
@@ -201,6 +207,32 @@ public sealed class TranslationPipeline
             cacheHits,
             apiCalls,
             warningText);
+        progress?.Report(document.Completion);
+        return document;
+    }
+
+    public async Task<TranslatedDocument> RetranslateBlockAsync(TranslatedDocument document, TranslatedBlock block,
+        DeepSeekSettings settings, CancellationToken ct = default)
+    {
+        if (!document.Blocks.Contains(block) || !block.Source.IsTranslatable)
+            throw new InvalidOperationException("段落已变化，请重新选择。");
+        if (!string.Equals(document.TargetLanguage, settings.TargetLanguage, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("目标语言已改变，请先强制重译整页。");
+
+        var source = block.Source;
+        var response = await _translationProvider.TranslateBatchAsync(
+            [new TranslationBatchItem(source.Id, source.SourceText, source.Kind)], settings, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (!response.Translations.TryGetValue(source.Id, out var text) || string.IsNullOrWhiteSpace(text))
+            throw new InvalidOperationException("本段未返回译文，已保留原结果。");
+
+        _cache.Set(ITranslationCache.BuildKey(source.SourceText, settings.TargetLanguage, settings.Model, settings.CustomPrompt), text);
+        var blocks = document.Blocks.Select(b => b.Source.Id == source.Id ? new TranslatedBlock(source, text, false) : b).ToList();
+        return document with
+        {
+            Blocks = blocks, CacheHits = blocks.Count(b => b.FromCache), ApiCalls = document.ApiCalls + 1,
+            Warning = response.Warning ?? blocks.FirstOrDefault(b => b.ErrorMessage != null)?.ErrorMessage
+        };
     }
 
     public static bool ShouldSkipTranslation(string text, string targetLanguage)
@@ -249,7 +281,9 @@ public sealed class TranslationPipeline
                 return true;
             }
 
-            if (cjkLetters >= 2 && (double)cjkLetters / totalLetters >= 0.45 && latinLetters < 16)
+            if (otherLetters == 0 && cjkLetters >= 2 && latinLetters == 0
+                && !target.Contains('繁') && !target.Contains("Hant", StringComparison.OrdinalIgnoreCase)
+                && !target.StartsWith("zh-TW", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -260,13 +294,14 @@ public sealed class TranslationPipeline
             || target.Contains("英语", StringComparison.OrdinalIgnoreCase)
             || target.StartsWith("en", StringComparison.OrdinalIgnoreCase);
 
-        if (targetIsEnglish && cjkLetters == 0 && otherLetters == 0 && latinLetters > 0)
-        {
-            return true;
-        }
-
-        return false;
+        // Latin letters alone cannot distinguish English from French or German.
+        return targetIsEnglish && EnglishUiLabels.Contains(trimmed);
     }
+
+    private static readonly HashSet<string> EnglishUiLabels = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Settings", "Cancel", "Save", "Open", "Close", "Next", "Back", "Search", "Help", "File", "Edit"
+    };
 
     public static IReadOnlyList<IReadOnlyList<TranslationBatchItem>> BuildBatches(
         IReadOnlyList<TranslationBatchItem> items,

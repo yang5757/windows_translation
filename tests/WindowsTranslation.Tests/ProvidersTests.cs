@@ -137,6 +137,37 @@ public sealed class ProvidersTests
     }
 
     [Fact]
+    public void Settings_PreserveDesktopPreferencesAndReadOlderFiles()
+    {
+        var path = CreateTempFilePath("preferences.json");
+        try
+        {
+            File.WriteAllText(path, """{"Overlay":{"ReaderFontFamily":"Segoe UI"},"Hotkeys":{"TranslateWindow":"F9"}}""");
+            var store = new DpapiSettingsStore(path);
+            var settings = store.Load();
+            Assert.Equal("F9", settings.Hotkeys.TranslateWindow);
+            Assert.Equal("Segoe UI", settings.Overlay.ReaderFontFamily);
+            Assert.Equal(1, settings.Overlay.ToolbarOpacity);
+            settings.Overlay.ToolbarOpacity = 0.1;
+            settings.Overlay.ToolbarX = -850;
+            settings.Overlay.FavoriteApps = ["editor"];
+            settings.Overlay.ReaderFontSize = 80;
+            var clone = settings.Clone();
+            clone.Overlay.FavoriteApps[0] = "other";
+            store.Save(settings);
+            var read = store.Load();
+            Assert.Equal("editor", Assert.Single(read.Overlay.FavoriteApps));
+            Assert.Equal(-850, read.Overlay.ToolbarX);
+            Assert.Equal(0.55, read.Overlay.ToolbarOpacity);
+            Assert.Equal(28, read.Overlay.ReaderFontSize);
+        }
+        finally
+        {
+            CleanupTempFile(path);
+        }
+    }
+
+    [Fact]
     public void DpapiSettingsStore_EncryptsSecretsOnDiskAndRoundTripsPlaintext()
     {
         var path = CreateTempFilePath("settings.json");
