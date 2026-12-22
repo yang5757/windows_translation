@@ -1,0 +1,33 @@
+## .NET / Visual Studio
+bin/
+obj/
+*.user
+*.suo
+*.cache
+.vs/
+TestResults/
+publish/
+
+## Secrets & Local Runtime Data (NEVER commit)
+*.key
+*.secret
+*.pfx
+settings.json
+appsettings.Local.json
+.env
+.env.*
+
+## Large OCR Models & Local Caches
+/models/
+ocr-models/
+*.onnx
+*.bin
+*.sqlite
+*.db
+cache/
+
+## OS / Logs / Temp
+Thumbs.db
+desktop.ini
+*.log
+.tmp/

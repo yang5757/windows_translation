@@ -1,0 +1,110 @@
+using WindowsTranslation.Core.Interfaces;
+using WindowsTranslation.Core.Models;
+using WindowsTranslation.Core.Services;
+using Xunit;
+
+namespace WindowsTranslation.Tests;
+
+public sealed class CorePipelineTests
+{
+    private sealed class InMemoryCache : ITranslationCache
+    {
+        private readonly Dictionary<string, string> _map = new(StringComparer.Ordinal);
+        public int Count => _map.Count;
+        public bool TryGet(string cacheKey, out string translatedText) => _map.TryGetValue(cacheKey, out translatedText!);
+        public void Set(string cacheKey, string translatedText) => _map[cacheKey] = translatedText;
+        public void Clear() => _map.Clear();
+    }
+
+    private sealed class StubCaptureService(CaptureResult result) : IWindowCaptureService
+    {
+        public IReadOnlyList<WindowInfo> EnumerateVisibleWindows(nint excludeHandle = 0) => [];
+        public WindowInfo? GetForegroundWindowInfo(nint excludeHandle = 0) => null;
+        public WindowInfo? GetWindowInfo(nint handle) => null;
+        public Task<CaptureResult> CaptureAsync(CaptureRequest request, CancellationToken ct = default) => Task.FromResult(result);
+    }
+
+    private sealed class StubOcrFactory(OcrResult result) : IOcrEngineFactory
+    {
+        private sealed class StubEngine(OcrResult r) : IOcrEngine
+        {
+            public OcrEngineKind Kind => OcrEngineKind.WinRtOcr;
+            public bool IsAvailable => true;
+            public string StatusDetail => "Stub";
+            public Task<OcrResult> RecognizeAsync(byte[] pngBytes, CancellationToken ct = default) => Task.FromResult(r);
+        }
+
+        public IOcrEngine GetEngine(OcrSettings settings) => new StubEngine(result);
+        public IReadOnlyList<(OcrEngineKind Kind, bool Available, string Detail)> GetEngineStatuses(OcrSettings settings) =>
+            [(OcrEngineKind.WinRtOcr, true, "Stub")];
+    }
+
+    private sealed class StubLayoutAnalyzer(LayoutDocument doc) : ILayoutAnalyzer
+    {
+        public LayoutDocument Analyze(byte[] pngBytes, int width, int height, OcrResult ocrResult) => doc;
+    }
+
+    private sealed class StubTranslator : ITranslationProvider
+    {
+        public int CallCount { get; private set; }
+
+        public Task<TranslationBatchResult> TranslateBatchAsync(
+            IReadOnlyList<TranslationBatchItem> items,
+            DeepSeekSettings settings,
+            CancellationToken ct = default)
+        {
+            CallCount++;
+            var dict = items.ToDictionary(i => i.BlockId, i => $"ZH:{i.SourceText}");
+            return Task.FromResult(new TranslationBatchResult(dict));
+        }
+
+        public Task<ProviderTestResult> TestConnectionAsync(DeepSeekSettings settings, CancellationToken ct = default) =>
+            Task.FromResult(new ProviderTestResult(true, "OK", TimeSpan.FromMilliseconds(1)));
+    }
+
+    [Fact]
+    public async Task Pipeline_TranslatesUncachedAndReusesCacheOnSecondRun()
+    {
+        var capture = new CaptureResult(true, [1, 2, 3], 800, 600, new PixelRect(0, 0, 800, 600), DpiScale.Identity, 123, "Test", 42);
+        var blocks = new List<DocumentBlock>
+        {
+            new("img-0", DocumentBlockKind.ImageRegion, new PixelRect(0, 0, 800, 200), "", [9, 9], ColorRgb.Black, ColorRgb.White, 0, false, 0),
+            new("b-1", DocumentBlockKind.Heading, new PixelRect(20, 220, 760, 40), "Ways to make money with AI", null, ColorRgb.Black, ColorRgb.White, 28, true, 1),
+            new("b-2", DocumentBlockKind.Paragraph, new PixelRect(20, 280, 760, 60), "Earn money with AI.", null, ColorRgb.Black, ColorRgb.White, 16, false, 2)
+        };
+        var layout = new LayoutDocument(blocks, 800, 600, ColorRgb.Black, ColorRgb.White, true, true);
+
+        var cache = new InMemoryCache();
+        var translator = new StubTranslator();
+        var pipeline = new TranslationPipeline(
+            new StubCaptureService(capture),
+            new StubOcrFactory(new OcrResult([], OcrEngineKind.WinRtOcr, TimeSpan.FromMilliseconds(5))),
+            new StubLayoutAnalyzer(layout),
+            translator,
+            cache);
+
+        var settings = new AppSettings();
+        var first = await pipeline.ExecuteAsync(new CaptureRequest(CaptureMode.WholeWindow, 123), settings);
+        Assert.Equal(0, first.CacheHits);
+        Assert.Equal(1, first.ApiCalls);
+        Assert.Equal("", first.Blocks[0].TranslatedText);
+        Assert.Equal("ZH:Ways to make money with AI", first.Blocks[1].TranslatedText);
+        Assert.Equal("ZH:Earn money with AI.", first.Blocks[2].TranslatedText);
+
+        var second = await pipeline.ExecuteAsync(new CaptureRequest(CaptureMode.WholeWindow, 123), settings);
+        Assert.Equal(2, second.CacheHits);
+        Assert.Equal(0, second.ApiCalls);
+        Assert.Equal(1, translator.CallCount);
+    }
+
+    [Fact]
+    public void PixelRect_ToDip_RespectsPerMonitorScale()
+    {
+        var rect = new PixelRect(150, 300, 600, 450);
+        var dip = rect.ToDip(DpiScale.FromDpi(144, 144));
+        Assert.Equal(100, dip.X, 3);
+        Assert.Equal(200, dip.Y, 3);
+        Assert.Equal(400, dip.Width, 3);
+        Assert.Equal(300, dip.Height, 3);
+    }
+}
