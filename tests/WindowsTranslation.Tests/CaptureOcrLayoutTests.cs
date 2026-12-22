@@ -473,6 +473,36 @@ public sealed class CaptureOcrLayoutTests
         Assert.DoesNotContain(merged, l => l.Text.Contains("tushid"));
     }
 
+    [Fact]
+    public void SkiaLayoutAnalyzer_KeepsGenerousLineSpacingAndChineseIndentedParagraphIntact()
+    {
+        var png = CreateSolidPng(560, 480, SKColors.White);
+        var ocr = new OcrResult(
+            [
+                // Paragraph 1 with Chinese 2-em first-line indent and generous 1.6x line spacing (12px gap on 20px lines)
+                new OcrLine("近年来人工智能技术发展迅速，已经深度融入日常办公。", new PixelRect(72, 40, 428, 20), 0.96f),
+                new OcrLine("无论是在文档翻译、代码编写还是语音朗读领域，工具都在持续进化。", new PixelRect(32, 72, 468, 20), 0.96f),
+                new OcrLine("这使得个人创作者也能拥有极高的生产效率。", new PixelRect(32, 104, 340, 20), 0.96f),
+                // Paragraph 2 separated by a real paragraph break (30px gap)
+                new OcrLine("下一阶段的关键在于把多种能力无缝整合到桌面工作流中。", new PixelRect(72, 154, 428, 20), 0.96f),
+                new OcrLine("用户无需频繁切换窗口即可完成阅读与理解。", new PixelRect(32, 186, 360, 20), 0.96f)
+            ],
+            OcrEngineKind.RapidOcrOnnx,
+            TimeSpan.FromMilliseconds(8));
+
+        var analyzer = new SkiaLayoutAnalyzer();
+        var doc = analyzer.Analyze(png, 560, 480, ocr);
+
+        var paragraphs = doc.Blocks.Where(b => b.Kind == DocumentBlockKind.Paragraph).ToList();
+        Assert.Equal(2, paragraphs.Count);
+        Assert.Contains("近年来人工智能技术发展迅速", paragraphs[0].SourceText);
+        Assert.Contains("拥有极高的生产效率。", paragraphs[0].SourceText);
+        Assert.DoesNotContain("下一阶段的关键", paragraphs[0].SourceText);
+
+        Assert.Contains("下一阶段的关键", paragraphs[1].SourceText);
+        Assert.Contains("完成阅读与理解。", paragraphs[1].SourceText);
+    }
+
     private sealed class FakeOcrEngine : IOcrEngine
     {
         private readonly string _text;

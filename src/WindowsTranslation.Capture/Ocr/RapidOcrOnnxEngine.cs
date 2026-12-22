@@ -10,7 +10,8 @@ namespace WindowsTranslation.Capture.Ocr;
 
 public sealed class RapidOcrOnnxEngine : IOcrEngine, IDisposable
 {
-    private static readonly RapidOcrOptions DesktopOcrOptions = CreateDesktopOcrOptions();
+    private const int SmallImageUpscaleThresholdPx = 880;
+    private const int MaxDetectorResizePx = 2400;
 
     private readonly string _customModelDirectory;
     private readonly int _numThreads;
@@ -92,31 +93,63 @@ public sealed class RapidOcrOnnxEngine : IOcrEngine, IDisposable
                 return new CoreOcrResult([], OcrEngineKind.RapidOcrOnnx, sw.Elapsed);
             }
 
-            RapidOcrNet.OcrResult raw;
-            lock (_sync)
-            {
-                ObjectDisposedException.ThrowIf(_disposed, this);
-                ct.ThrowIfCancellationRequested();
-                var engine = EnsureInitializedLocked();
-                raw = engine.Detect(bitmap, DesktopOcrOptions);
-            }
+            var origWidth = bitmap.Width;
+            var origHeight = bitmap.Height;
+            var upscale = Math.Max(origWidth, origHeight) < SmallImageUpscaleThresholdPx ? 2.0f : 1.0f;
 
-            var lines = ConvertBlocks(raw.TextBlocks, bitmap.Width, bitmap.Height);
-            sw.Stop();
-            return new CoreOcrResult(lines, OcrEngineKind.RapidOcrOnnx, sw.Elapsed);
+            SKBitmap? upscaledBitmap = null;
+            try
+            {
+                var workBitmap = bitmap;
+                if (upscale > 1.01f)
+                {
+                    var targetW = Math.Max(1, (int)Math.Round(origWidth * upscale));
+                    var targetH = Math.Max(1, (int)Math.Round(origHeight * upscale));
+                    upscaledBitmap = bitmap.Resize(
+                        new SKImageInfo(targetW, targetH, SKColorType.Bgra8888, SKAlphaType.Premul),
+                        new SKSamplingOptions(SKCubicResampler.CatmullRom));
+                    if (upscaledBitmap is not null)
+                    {
+                        workBitmap = upscaledBitmap;
+                    }
+                    else
+                    {
+                        upscale = 1.0f;
+                    }
+                }
+
+                var options = CreateAdaptiveDesktopOcrOptions(workBitmap.Width, workBitmap.Height);
+                RapidOcrNet.OcrResult raw;
+                lock (_sync)
+                {
+                    ObjectDisposedException.ThrowIf(_disposed, this);
+                    ct.ThrowIfCancellationRequested();
+                    var engine = EnsureInitializedLocked();
+                    raw = engine.Detect(workBitmap, options);
+                }
+
+                var lines = ConvertBlocks(raw.TextBlocks, origWidth, origHeight, 1.0 / upscale);
+                sw.Stop();
+                return new CoreOcrResult(lines, OcrEngineKind.RapidOcrOnnx, sw.Elapsed);
+            }
+            finally
+            {
+                upscaledBitmap?.Dispose();
+            }
         }, ct);
     }
 
-    private static RapidOcrOptions CreateDesktopOcrOptions()
+    private static RapidOcrOptions CreateAdaptiveDesktopOcrOptions(int width, int height)
     {
-        var defaults = RapidOcrOptions.Default;
+        var maxSide = Math.Max(width, height);
+        var adaptiveResize = Math.Clamp(maxSide, 1024, MaxDetectorResizePx);
         return new RapidOcrOptions
         {
-            Padding = defaults.Padding,
-            ImgResize = defaults.ImgResize,
-            BoxScoreThresh = defaults.BoxScoreThresh,
-            BoxThresh = defaults.BoxThresh,
-            UnClipRatio = defaults.UnClipRatio,
+            Padding = 40,
+            ImgResize = adaptiveResize,
+            BoxScoreThresh = 0.42f,
+            BoxThresh = 0.25f,
+            UnClipRatio = 1.75f,
             DoAngle = false,
             MostAngle = false
         };
@@ -150,7 +183,7 @@ public sealed class RapidOcrOnnxEngine : IOcrEngine, IDisposable
         }
     }
 
-    internal static IReadOnlyList<CoreOcrLine> ConvertBlocks(TextBlock[]? blocks, int imageWidth, int imageHeight)
+    internal static IReadOnlyList<CoreOcrLine> ConvertBlocks(TextBlock[]? blocks, int imageWidth, int imageHeight, double coordScale = 1.0)
     {
         if (blocks is null || blocks.Length == 0)
         {
@@ -166,14 +199,14 @@ public sealed class RapidOcrOnnxEngine : IOcrEngine, IDisposable
                 continue;
             }
 
-            var bounds = ComputeBounds(block.BoxPoints, imageWidth, imageHeight);
+            var bounds = ComputeBounds(block.BoxPoints, imageWidth, imageHeight, coordScale);
             if (bounds.IsEmpty)
             {
                 continue;
             }
 
             var confidence = ComputeConfidence(block);
-            if (confidence < 0.62f)
+            if (confidence < 0.48f)
             {
                 continue;
             }
@@ -195,7 +228,7 @@ public sealed class RapidOcrOnnxEngine : IOcrEngine, IDisposable
         return lines;
     }
 
-    private static PixelRect ComputeBounds(SKPointI[]? points, int imageWidth, int imageHeight)
+    private static PixelRect ComputeBounds(SKPointI[]? points, int imageWidth, int imageHeight, double coordScale = 1.0)
     {
         if (points is null || points.Length == 0)
         {
@@ -215,7 +248,12 @@ public sealed class RapidOcrOnnxEngine : IOcrEngine, IDisposable
             if (pt.Y > maxY) maxY = pt.Y;
         }
 
-        return new PixelRect(minX, minY, Math.Max(0, maxX - minX), Math.Max(0, maxY - minY))
+        var x = (int)Math.Floor(minX * coordScale);
+        var y = (int)Math.Floor(minY * coordScale);
+        var right = (int)Math.Ceiling(maxX * coordScale);
+        var bottom = (int)Math.Ceiling(maxY * coordScale);
+
+        return new PixelRect(x, y, Math.Max(0, right - x), Math.Max(0, bottom - y))
             .ClampTo(imageWidth, imageHeight);
     }
 

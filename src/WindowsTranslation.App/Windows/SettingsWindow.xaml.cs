@@ -363,6 +363,32 @@ public partial class SettingsWindow : Window
 
     private void OnRefreshOcrStatusClick(object sender, RoutedEventArgs e) => RefreshOcrStatuses();
 
+    private async void OnDownloadChineseOcrClick(object sender, RoutedEventArgs e)
+    {
+        DownloadChineseOcrButton.IsEnabled = false;
+        OcrDownloadStatusText.Visibility = Visibility.Visible;
+        OcrDownloadStatusText.Foreground = new SolidColorBrush(WpfColor.FromRgb(51, 65, 85));
+        OcrDownloadStatusText.Text = "正在从 ModelScope 下载 PP-OCRv5 中英双语模型...";
+
+        try
+        {
+            var progress = new Progress<string>(msg => OcrDownloadStatusText.Text = msg);
+            var dir = await WindowsTranslation.Capture.Ocr.RapidOcrModelLocator.DownloadChineseV5ModelsAsync(progress);
+            OcrDownloadStatusText.Foreground = new SolidColorBrush(WpfColor.FromRgb(5, 150, 105));
+            OcrDownloadStatusText.Text = $"✓ 下载完成：{dir}（已自动启用中英双语识别）";
+            RefreshOcrStatuses();
+        }
+        catch (Exception ex)
+        {
+            OcrDownloadStatusText.Foreground = new SolidColorBrush(WpfColor.FromRgb(220, 38, 38));
+            OcrDownloadStatusText.Text = $"✕ 下载失败：{ex.Message}";
+        }
+        finally
+        {
+            DownloadChineseOcrButton.IsEnabled = true;
+        }
+    }
+
     private void RefreshOcrStatuses()
     {
         OcrStatusPanel.Children.Clear();

@@ -496,6 +496,7 @@ public sealed partial class SkiaLayoutAnalyzer : ILayoutAnalyzer
             return [];
         }
 
+        var typicalLineGap = EstimateTypicalIntraParagraphGap(lines, medianLineHeight);
         var blocks = new List<BlockCandidate>();
         BlockCandidate? current = null;
 
@@ -507,7 +508,7 @@ public sealed partial class SkiaLayoutAnalyzer : ILayoutAnalyzer
                 continue;
             }
 
-            if (ShouldMergeIntoBlock(current, line, medianLineHeight))
+            if (ShouldMergeIntoBlock(current, line, medianLineHeight, typicalLineGap))
             {
                 current.Lines.Add(line);
                 current.Bounds = current.Bounds.Union(line.Bounds);
@@ -538,7 +539,53 @@ public sealed partial class SkiaLayoutAnalyzer : ILayoutAnalyzer
         return candidate;
     }
 
-    private static bool ShouldMergeIntoBlock(BlockCandidate current, NormalizedLine next, double medianLineHeight)
+    private static double EstimateTypicalIntraParagraphGap(List<NormalizedLine> lines, double medianLineHeight)
+    {
+        if (lines.Count < 2)
+        {
+            return Math.Max(2.0, medianLineHeight * 0.25);
+        }
+
+        var candidateGaps = new List<double>();
+        for (var i = 1; i < lines.Count; i++)
+        {
+            var prev = lines[i - 1];
+            var next = lines[i];
+            var gap = next.Bounds.Y - prev.Bounds.Bottom;
+            if (gap < 0 || gap > medianLineHeight * 1.15)
+            {
+                continue;
+            }
+
+            var hRatio = (double)Math.Max(prev.Bounds.Height, next.Bounds.Height)
+                / Math.Max(1, Math.Min(prev.Bounds.Height, next.Bounds.Height));
+            if (hRatio > 1.45)
+            {
+                continue;
+            }
+
+            var overlapX = Math.Min(prev.Bounds.Right, next.Bounds.Right) - Math.Max(prev.Bounds.X, next.Bounds.X);
+            if (overlapX > 0)
+            {
+                candidateGaps.Add(gap);
+            }
+        }
+
+        if (candidateGaps.Count == 0)
+        {
+            return Math.Max(2.0, medianLineHeight * 0.25);
+        }
+
+        candidateGaps.Sort();
+        var p35Index = Math.Clamp((int)Math.Floor((candidateGaps.Count - 1) * 0.35), 0, candidateGaps.Count - 1);
+        return candidateGaps[p35Index];
+    }
+
+    private static bool ShouldMergeIntoBlock(
+        BlockCandidate current,
+        NormalizedLine next,
+        double medianLineHeight,
+        double typicalLineGap)
     {
         var prev = current.Lines[^1];
 
@@ -550,17 +597,19 @@ public sealed partial class SkiaLayoutAnalyzer : ILayoutAnalyzer
 
         var verticalGap = next.Bounds.Y - prev.Bounds.Bottom;
         var refHeight = Math.Max(prev.Bounds.Height, next.Bounds.Height);
-        var maxParagraphGap = Math.Max(refHeight * 0.52, medianLineHeight * 0.52);
+        var adaptiveCap = Math.Max(typicalLineGap * 1.58 + 4.0, Math.Max(refHeight, medianLineHeight) * 0.62);
+        var maxParagraphGap = Math.Clamp(adaptiveCap, medianLineHeight * 0.50, medianLineHeight * 1.05);
         if (verticalGap < -Math.Min(prev.Bounds.Height, next.Bounds.Height) * 0.35
             || verticalGap > maxParagraphGap)
         {
             return false;
         }
 
-        // If the previous line ended a sentence on a noticeably short line and there is a visible gap, start a new paragraph.
+        // Only break on a sentence terminator when the previous line is genuinely short (classic paragraph ending)
+        // AND the gap exceeds the typical intra-paragraph spacing.
         if (current.Bounds.Width >= 140
-            && prev.Bounds.Width <= current.Bounds.Width * 0.78
-            && verticalGap >= Math.Max(4, medianLineHeight * 0.25)
+            && prev.Bounds.Width <= current.Bounds.Width * 0.62
+            && verticalGap >= Math.Max(4, typicalLineGap * 1.30 + 2.0)
             && EndsWithSentenceTerminator(prev.Text))
         {
             return false;
@@ -568,7 +617,7 @@ public sealed partial class SkiaLayoutAnalyzer : ILayoutAnalyzer
 
         var heightRatio = (double)Math.Max(prev.Bounds.Height, next.Bounds.Height)
             / Math.Max(1, Math.Min(prev.Bounds.Height, next.Bounds.Height));
-        if (heightRatio > 1.32)
+        if (heightRatio > 1.48)
         {
             return false;
         }
@@ -587,8 +636,14 @@ public sealed partial class SkiaLayoutAnalyzer : ILayoutAnalyzer
         var minWidth = Math.Min(current.Bounds.Width, next.Bounds.Width);
         var overlapRatio = minWidth > 0 ? (double)overlapX / minWidth : 0.0;
 
+        // Support Chinese 2-em first-line indentation (line 0 starts right of line 1 while right edges align).
+        var isFirstLineIndent = current.Lines.Count == 1
+            && prev.Bounds.X > next.Bounds.X
+            && (prev.Bounds.X - next.Bounds.X) <= Math.Max(medianLineHeight * 3.5, 64.0)
+            && Math.Abs(prev.Bounds.Right - next.Bounds.Right) <= Math.Max(medianLineHeight * 2.8, 56.0);
+
         var maxIndent = Math.Max(medianLineHeight * 2.5, 48.0);
-        var aligned = leftDiff <= maxIndent || prevLeftDiff <= maxIndent || overlapRatio >= 0.45;
+        var aligned = isFirstLineIndent || leftDiff <= maxIndent || prevLeftDiff <= maxIndent || overlapRatio >= 0.45;
         if (!aligned)
         {
             return false;

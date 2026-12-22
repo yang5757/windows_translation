@@ -23,6 +23,7 @@ public partial class FloatingBarWindow : Window
     public event EventHandler? TtsStopRequested;
     public event EventHandler? TtsNextRequested;
     public event EventHandler? TtsPreviousRequested;
+    public event EventHandler<string>? TargetLanguageChanged;
     public event EventHandler<TtsTargetContent>? TtsContentModeChanged;
     public event EventHandler? OpenSettingsRequested;
     public event EventHandler? CancelTranslationRequested;
@@ -59,7 +60,8 @@ public partial class FloatingBarWindow : Window
         bool overlayVisible,
         bool autoFollow,
         bool clickThrough,
-        TtsTargetContent ttsContentMode)
+        TtsTargetContent ttsContentMode,
+        string? targetLanguage = null)
     {
         _suppressEvents = true;
         try
@@ -71,6 +73,26 @@ public partial class FloatingBarWindow : Window
             AutoFollowToggle.IsChecked = autoFollow;
             ClickThroughToggle.IsChecked = clickThrough;
             ClickThroughToggle.IsEnabled = mode == OverlayRenderMode.InPlaceOverlay;
+
+            if (!string.IsNullOrWhiteSpace(targetLanguage))
+            {
+                var matchedLang = false;
+                for (var i = 0; i < TargetLanguageCombo.Items.Count; i++)
+                {
+                    if (TargetLanguageCombo.Items[i] is ComboBoxItem langItem &&
+                        string.Equals(langItem.Tag?.ToString(), targetLanguage.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        TargetLanguageCombo.SelectedIndex = i;
+                        matchedLang = true;
+                        break;
+                    }
+                }
+
+                if (!matchedLang && TargetLanguageCombo.SelectedIndex < 0)
+                {
+                    TargetLanguageCombo.SelectedIndex = 0;
+                }
+            }
 
             var targetTag = ttsContentMode.ToString();
             for (var i = 0; i < TtsContentModeCombo.Items.Count; i++)
@@ -301,6 +323,17 @@ public partial class FloatingBarWindow : Window
 
     private void OnTtsPrevClick(object sender, RoutedEventArgs e) =>
         TtsPreviousRequested?.Invoke(this, EventArgs.Empty);
+
+    private void OnTargetLanguageChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        if (TargetLanguageCombo.SelectedItem is ComboBoxItem item &&
+            item.Tag is string lang &&
+            !string.IsNullOrWhiteSpace(lang))
+        {
+            TargetLanguageChanged?.Invoke(this, lang);
+        }
+    }
 
     private void OnTtsContentModeChanged(object sender, SelectionChangedEventArgs e)
     {

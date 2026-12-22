@@ -58,6 +58,20 @@
                         ToolTip="立即停止/暂停翻译、关闭自动跟随并隐藏覆盖层"
                         Click="OnCancelTaskClick" />
 
+                <ComboBox x:Name="TargetLanguageCombo"
+                          Width="72"
+                          Margin="4,0,2,0"
+                          Foreground="#111827"
+                          FontFamily="Microsoft YaHei UI"
+                          FontSize="11.5"
+                          VerticalContentAlignment="Center"
+                          ToolTip="快速切换目标翻译语言（支持外译中 / 中译英）"
+                          SelectionChanged="OnTargetLanguageChanged">
+                    <ComboBoxItem Content="→ 中文" Tag="简体中文" />
+                    <ComboBoxItem Content="→ 英文" Tag="English" />
+                    <ComboBoxItem Content="→ 日文" Tag="日本語" />
+                </ComboBox>
+
                 <Border Width="1" Height="18" Background="#2EFFFFFF" Margin="6,0" />
 
                 <!-- Mode switch -->

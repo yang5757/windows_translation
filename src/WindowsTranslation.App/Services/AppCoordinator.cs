@@ -84,7 +84,8 @@ public sealed class AppCoordinator : IDisposable
             _overlayVisible,
             _settings.Overlay.AutoFollowEnabled,
             _clickThrough,
-            _currentTtsContentMode);
+            _currentTtsContentMode,
+            _settings.DeepSeek.TargetLanguage);
         _floatingBar.UpdateTtsSnapshot(_providers.TtsPlaybackController.Current);
         _floatingBar.Show();
 
@@ -114,6 +115,7 @@ public sealed class AppCoordinator : IDisposable
         _floatingBar.TtsStopRequested += (_, _) => _providers.TtsPlaybackController.Stop();
         _floatingBar.TtsNextRequested += async (_, _) => await SafeRunTtsAsync(() => _providers.TtsPlaybackController.NextAsync());
         _floatingBar.TtsPreviousRequested += async (_, _) => await SafeRunTtsAsync(() => _providers.TtsPlaybackController.PreviousAsync());
+        _floatingBar.TargetLanguageChanged += (_, lang) => SetTargetLanguage(lang);
         _floatingBar.TtsContentModeChanged += (_, mode) => SetTtsContentMode(mode);
         _floatingBar.OpenSettingsRequested += (_, _) => OpenSettings();
         _floatingBar.CancelTranslationRequested += (_, _) => StopAndPauseTranslation();
@@ -419,7 +421,8 @@ public sealed class AppCoordinator : IDisposable
             _overlayVisible,
             _settings.Overlay.AutoFollowEnabled,
             _clickThrough,
-            _currentTtsContentMode);
+            _currentTtsContentMode,
+            _settings.DeepSeek.TargetLanguage);
         _floatingBar.UpdatePipelineStatus(null, isRunning: false);
         _floatingBar.ShowTransientMessage("已停止/暂停翻译（自动跟随已关闭）");
     }
@@ -441,7 +444,8 @@ public sealed class AppCoordinator : IDisposable
             _overlayVisible,
             _settings.Overlay.AutoFollowEnabled,
             _clickThrough,
-            _currentTtsContentMode);
+            _currentTtsContentMode,
+            _settings.DeepSeek.TargetLanguage);
     }
 
     private void SetOverlayVisibility(bool visible)
@@ -468,7 +472,8 @@ public sealed class AppCoordinator : IDisposable
             _overlayVisible,
             _settings.Overlay.AutoFollowEnabled,
             _clickThrough,
-            _currentTtsContentMode);
+            _currentTtsContentMode,
+            _settings.DeepSeek.TargetLanguage);
     }
 
     private void SetAutoFollow(bool enabled)
@@ -493,7 +498,24 @@ public sealed class AppCoordinator : IDisposable
             _overlayVisible,
             _settings.Overlay.AutoFollowEnabled,
             _clickThrough,
-            _currentTtsContentMode);
+            _currentTtsContentMode,
+            _settings.DeepSeek.TargetLanguage);
+    }
+
+    private void SetTargetLanguage(string targetLanguage)
+    {
+        if (string.IsNullOrWhiteSpace(targetLanguage)
+            || string.Equals(_settings.DeepSeek.TargetLanguage, targetLanguage, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _settings.DeepSeek.TargetLanguage = targetLanguage.Trim();
+        SaveSettingsSafe();
+        var hint = targetLanguage.StartsWith("en", StringComparison.OrdinalIgnoreCase)
+            ? "目标语言已切换为：English（支持中文翻译成英文）"
+            : $"目标语言已切换为：{targetLanguage}";
+        _floatingBar.ShowTransientMessage(hint);
     }
 
     private void SetTtsContentMode(TtsTargetContent mode)

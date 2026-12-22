@@ -117,5 +117,10 @@ public sealed class CorePipelineTests
         Assert.True(TranslationPipeline.ShouldSkipTranslation("G", "简体中文"));
         Assert.False(TranslationPipeline.ShouldSkipTranslation("Ways to make money with AI in 2027", "简体中文"));
         Assert.False(TranslationPipeline.ShouldSkipTranslation("Three years ago, an agency needed a designer.", "简体中文"));
+
+        // Chinese -> English direction
+        Assert.False(TranslationPipeline.ShouldSkipTranslation("百词斩爱阅读", "English"));
+        Assert.False(TranslationPipeline.ShouldSkipTranslation("为什么 ChatGPT 4 社会总生产力纹丝不动？", "English"));
+        Assert.True(TranslationPipeline.ShouldSkipTranslation("Settings", "English"));
     }
 }

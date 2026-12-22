@@ -132,6 +132,20 @@ public sealed class FallbackOcrEngine : IOcrEngine
             }
         }
 
+        // Also recover substantial non-CJK lines detected by WinRT that RapidOCR completely missed.
+        foreach (var wLine in winRtLines)
+        {
+            if (ContainsSignificantCjk(wLine.Text) || wLine.Text.Trim().Length < 3)
+            {
+                continue;
+            }
+
+            if (!merged.Any(m => BoxesOverlapSignificantly(m.Bounds, wLine.Bounds)))
+            {
+                merged.Add(wLine);
+            }
+        }
+
         merged.Sort(static (a, b) =>
         {
             var yDiff = a.Bounds.Y.CompareTo(b.Bounds.Y);
