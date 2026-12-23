@@ -211,6 +211,29 @@ public sealed class TranslationPipeline
         return document;
     }
 
+    public async Task<string> TranslateSelectionAsync(string text, DeepSeekSettings settings, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(text))
+            throw new InvalidOperationException("请先选中要翻译的文字，再按划词快捷键。");
+        if (text.Length > settings.MaxBatchChars)
+            throw new InvalidOperationException($"选中文字过长，请分段选择，每次最多 {settings.MaxBatchChars} 个字符。");
+
+        // An explicit selection can be a single letter that screen OCR would normally skip.
+        var source = text.Trim();
+        var key = ITranslationCache.BuildKey(source, settings.TargetLanguage, settings.Model, settings.CustomPrompt);
+        if (_cache.TryGet(key, out var cached) && !string.IsNullOrWhiteSpace(cached)) return cached;
+
+        const string id = "selection";
+        var response = await _translationProvider.TranslateBatchAsync(
+            [new TranslationBatchItem(id, source, DocumentBlockKind.Paragraph)], settings, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (!response.Translations.TryGetValue(id, out var translation) || string.IsNullOrWhiteSpace(translation))
+            throw new InvalidOperationException("未收到译文，请重试。");
+        _cache.Set(key, translation);
+        return translation;
+    }
+
     public async Task<TranslatedDocument> RetranslateBlockAsync(TranslatedDocument document, TranslatedBlock block,
         DeepSeekSettings settings, CancellationToken ct = default)
     {

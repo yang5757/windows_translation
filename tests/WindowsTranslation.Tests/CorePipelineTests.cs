@@ -7,6 +7,61 @@ namespace WindowsTranslation.Tests;
 
 public sealed class CorePipelineTests
 {
+    [Fact]
+    public void SelectionPhonetics_HandlesCaseApostrophesAndMultipleReadings()
+    {
+        Assert.Equal("/ˈæpəɫ/", Assert.Single(EnglishPhonetics.Lookup("Apple!")));
+        Assert.Equal("/ˈkænt/", Assert.Single(EnglishPhonetics.Lookup("CAN’T")));
+        var phrase = EnglishPhonetics.Lookup("Read this word.");
+        Assert.Contains("Read /ˈɹɛd/, /ˈɹid/", phrase);
+        Assert.Contains("word /ˈwɝd/", phrase);
+    }
+
+    [Theory]
+    [InlineData("无英文")]
+    [InlineData("123...")]
+    [InlineData("zzxqwvvz")]
+    public void SelectionPhonetics_DoesNotInventReadings(string input)
+    {
+        Assert.Empty(EnglishPhonetics.Lookup(input));
+    }
+
+    [Fact]
+    public async Task Selection_TranslatesOnlySelectedTextAndCachesByLanguage()
+    {
+        var provider = new StubTranslator();
+        var pipeline = CreatePipeline(provider, "Unselected text");
+        var settings = new DeepSeekSettings();
+        Assert.Equal("ZH:G", await pipeline.TranslateSelectionAsync(" G ", settings));
+        Assert.Equal("ZH:G", await pipeline.TranslateSelectionAsync("G", settings));
+        Assert.Equal(1, provider.CallCount);
+        settings.TargetLanguage = "English";
+        await pipeline.TranslateSelectionAsync("G", settings);
+        Assert.Equal(2, provider.CallCount);
+    }
+
+    [Fact]
+    public async Task Selection_RejectsEmptyOversizedAndCancelledRequestsBeforeTranslation()
+    {
+        var provider = new StubTranslator();
+        var pipeline = CreatePipeline(provider);
+        var settings = new DeepSeekSettings();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => pipeline.TranslateSelectionAsync(" \r\n ", settings));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => pipeline.TranslateSelectionAsync(new string('a', settings.MaxBatchChars + 1), settings));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pipeline.TranslateSelectionAsync("hello", settings, new CancellationToken(true)));
+        Assert.Equal(0, provider.CallCount);
+    }
+
+    [Fact]
+    public async Task Selection_MissingTranslationDoesNotPoisonCache()
+    {
+        var provider = new StubTranslator(omitLast: true);
+        var pipeline = CreatePipeline(provider);
+        for (int i = 0; i < 2; i++)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => pipeline.TranslateSelectionAsync("test", new DeepSeekSettings()));
+        Assert.Equal(2, provider.CallCount);
+    }
+
     private sealed class InMemoryCache : ITranslationCache
     {
         private readonly Dictionary<string, string> _map = new(StringComparer.Ordinal);

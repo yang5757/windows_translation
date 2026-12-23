@@ -43,6 +43,9 @@ public sealed class OcrSettings
 
 public sealed class OverlaySettings
 {
+    public bool ShowSelectionPhonetics { get; set; } = true;
+    public bool AutoSpeakSelection { get; set; }
+    public TtsTargetContent SelectionSpeechContent { get; set; } = TtsTargetContent.TranslatedText;
     public bool ToolbarExpanded { get; set; }
     public bool ToolbarAutoCollapse { get; set; }
     public bool ToolbarSnap { get; set; } = true;
@@ -79,6 +82,7 @@ public sealed class HotkeySettings
 {
     public string TranslateWindow { get; set; } = "Ctrl+Shift+T";
     public string TranslateRegion { get; set; } = "Ctrl+Shift+R";
+    public string TranslateSelection { get; set; } = "Ctrl+Alt+G";
     public string ToggleMode { get; set; } = "Ctrl+Shift+B";
     public string ToggleVisibility { get; set; } = "Ctrl+Shift+H";
     public string StopTts { get; set; } = "Ctrl+Shift+S";
