@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <ApplicationIcon>Resources\AppIcon.ico</ApplicationIcon>
     <TargetFramework>net9.0-windows10.0.19041.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -10,6 +11,7 @@
     <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
   </PropertyGroup>
   <ItemGroup>
+    <Resource Include="Resources\AppIcon.ico" />
     <ProjectReference Include="..\WindowsTranslation.Core\WindowsTranslation.Core.csproj" />
     <ProjectReference Include="..\WindowsTranslation.Capture\WindowsTranslation.Capture.csproj" />
     <ProjectReference Include="..\WindowsTranslation.Providers\WindowsTranslation.Providers.csproj" />

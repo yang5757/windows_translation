@@ -61,10 +61,8 @@
         <StackPanel Margin="9,8">
             <DockPanel LastChildFill="True">
                 <StackPanel Orientation="Horizontal" Cursor="SizeAll" ToolTip="拖动悬浮条">
-                    <Border Width="30" Height="30" CornerRadius="9" Background="#273E64">
-                        <TextBlock Text="译" FontWeight="Bold" Foreground="#BAD8FF" FontSize="16"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
+                    <Image Source="/WindowsTranslation.App;component/Resources/AppIcon.ico" Width="30" Height="30"
+                           RenderOptions.BitmapScalingMode="HighQuality" AutomationProperties.Name="窗口翻译" />
                     <Ellipse x:Name="StatusDot" Width="7" Height="7" Fill="{StaticResource SuccessBrush}" Margin="6,0" />
                 </StackPanel>
                 <WrapPanel x:Name="MainActions" MaxWidth="670">

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>窗口翻译</title>
+  <defs>
+    <linearGradient id="source" x1="0" y1="0" x2=".68" y2="1">
+      <stop stop-color="#27d5f7"/>
+      <stop offset=".52" stop-color="#0689ef"/>
+      <stop offset="1" stop-color="#1751d8"/>
+    </linearGradient>
+    <linearGradient id="target" x1=".25" y1="0" x2=".82" y2="1">
+      <stop stop-color="#568aff"/>
+      <stop offset=".52" stop-color="#3853ee"/>
+      <stop offset="1" stop-color="#5024cf"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="0" y2="1">
+      <stop stop-color="#ffffff" stop-opacity=".65"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity=".06"/>
+    </linearGradient>
+    <path id="bubble" d="M48 9H124C153 9 168 24 168 53V109C168 138 153 153 124 153H79L41 178Q30 185 30 172V150C12 144 4 131 4 109V53C4 24 19 9 48 9Z"/>
+    <clipPath id="overlap"><use href="#bubble"/></clipPath>
+    <path id="reply" d="M151 94H210C238 94 252 108 252 136V184Q252 217 226 224V242Q226 255 215 248L180 226H151Q109 226 109 184V136Q109 94 151 94Z"/>
+  </defs>
+  <use href="#bubble" fill="url(#source)" stroke="url(#edge)" stroke-width="2"/>
+  <g clip-path="url(#overlap)">
+    <path fill="#052395" opacity=".4" d="M97 162V132Q97 84 145 84H175V162Z"/>
+  </g>
+  <g fill="none" stroke="white" stroke-width="15" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M73 33L78 44M34 55H120M101 56Q90 99 35 120M52 72Q68 101 96 115"/>
+    <use href="#reply" fill="url(#target)" stroke="url(#edge)" stroke-width="2"/>
+    <path d="M148 195L175 129Q180 117 185 129L213 195M159 173H201" stroke-width="16"/>
+  </g>
+</svg>
