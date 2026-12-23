@@ -143,6 +143,44 @@ public sealed class CaptureOcrLayoutTests
     }
 
     [Fact]
+    public async Task RapidOcr_FallbackWrapperReusesOriginalPixelsDuringLayout()
+    {
+        using var rapid = new RapidOcrOnnxEngine();
+        var engine = new FallbackOcrEngine(rapid, new FakeOcrEngine(OcrEngineKind.WinRtOcr, false));
+        var png = CreateSyntheticTextPng(640, 180, new SKColor(21, 24, 29), SKColors.White, "Hello Windows", 40);
+        var capture = new CaptureResult(true, png, 640, 180, default, DpiScale.Identity, 0, "", 0);
+        ILayoutAnalyzer analyzer = new SkiaLayoutAnalyzer();
+        var original = png.ToArray();
+        var calls = 0;
+        var (ocr, layout) = await analyzer.RecognizeAndAnalyzeAsync(engine, capture, () =>
+        {
+            // A second PNG decode after the stage change would lose the dark background.
+            calls++;
+            Array.Clear(png);
+        });
+        var expected = analyzer.Analyze(original, 640, 180, ocr);
+        Assert.Equal(1, calls);
+        Assert.Equal(OcrEngineKind.RapidOcrOnnx, ocr.EngineUsed);
+        Assert.Contains(ocr.Lines, l => l.Text.Contains("Hello", StringComparison.OrdinalIgnoreCase));
+        Assert.True(layout.IsDarkTheme);
+        Assert.Equal(expected.PageBackgroundColor, layout.PageBackgroundColor);
+        Assert.Equal(expected.Blocks.Where(b => b.IsTranslatable), layout.Blocks.Where(b => b.IsTranslatable));
+    }
+
+    [Fact]
+    public async Task OcrCancellation_DoesNotTriggerFallbackOrLayout()
+    {
+        using var rapid = new RapidOcrOnnxEngine();
+        var engine = new FallbackOcrEngine(rapid, new FakeOcrEngine(OcrEngineKind.WinRtOcr, true, throwOnRecognize: true));
+        var capture = new CaptureResult(true, [1], 10, 10, default, DpiScale.Identity, 0, "", 0);
+        ILayoutAnalyzer analyzer = new SkiaLayoutAnalyzer();
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            analyzer.RecognizeAndAnalyzeAsync(engine, capture, () => Assert.Fail("Unexpected layout"), cancellation.Token));
+    }
+
+    [Fact]
     public async Task RapidOcr_DarkParagraphStaysReadableAcrossUpscaleThreshold()
     {
         string[] rows =

@@ -8,7 +8,7 @@ using CoreOcrResult = WindowsTranslation.Core.Models.OcrResult;
 
 namespace WindowsTranslation.Capture.Ocr;
 
-public sealed class RapidOcrOnnxEngine : IOcrEngine, IDisposable
+public sealed class RapidOcrOnnxEngine : IOcrEngine, ISkiaOcrEngine, IDisposable
 {
     private const int SmallImageUpscaleThresholdPx = 880;
     private const int MaxDetectorResizePx = 2400;
@@ -79,13 +79,17 @@ public sealed class RapidOcrOnnxEngine : IOcrEngine, IDisposable
         }
 
         ct.ThrowIfCancellationRequested();
+        return SkiaOcrFrame.RecognizeStandaloneAsync(this, pngBytes, ct);
+    }
 
+    Task<CoreOcrResult> ISkiaOcrEngine.RecognizeAsync(SkiaOcrFrame frame, CancellationToken ct)
+    {
         return Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
             var sw = Stopwatch.StartNew();
 
-            using var bitmap = SKBitmap.Decode(pngBytes)
+            var bitmap = frame.Bitmap
                 ?? throw new InvalidOperationException("无法解码输入 PNG 图像。");
 
             if (bitmap.Width <= 0 || bitmap.Height <= 0)
@@ -150,7 +154,7 @@ public sealed class RapidOcrOnnxEngine : IOcrEngine, IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             ct.ThrowIfCancellationRequested();
-            raw = EnsureInitializedLocked().Detect(image, options);
+            raw = EnsureInitializedLocked().Detect(image, options, ct);
         }
         ct.ThrowIfCancellationRequested();
         return ConvertBlocks(raw.TextBlocks, width, height, scale);
@@ -187,8 +191,20 @@ public sealed class RapidOcrOnnxEngine : IOcrEngine, IDisposable
 
         try
         {
+            using var options = RapidOcr.GetDefaultSessionOptions(_numThreads);
+            // Screenshots vary in size. Release peak buffers and let workers sleep between inferences.
+            options.EnableCpuMemArena = false;
+            options.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
             var rapid = new RapidOcr();
-            rapid.InitModels(located.DetPath, located.ClsPath, located.RecPath, located.KeysPath, _numThreads);
+            try
+            {
+                rapid.InitModels(located.DetPath, located.ClsPath, located.RecPath, located.KeysPath, options);
+            }
+            catch
+            {
+                rapid.Dispose();
+                throw;
+            }
             _engine = rapid;
             _initError = null;
             return _engine;
@@ -210,7 +226,7 @@ public sealed class RapidOcrOnnxEngine : IOcrEngine, IDisposable
         var lines = new List<CoreOcrLine>(blocks.Length);
         foreach (var block in blocks)
         {
-            var text = block.GetText()?.Trim() ?? string.Empty;
+            var text = block.Text?.Trim() ?? string.Empty;
             if (string.IsNullOrWhiteSpace(text))
             {
                 continue;

@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using SkiaSharp;
+using WindowsTranslation.Capture.Ocr;
 using WindowsTranslation.Core.Interfaces;
 using WindowsTranslation.Core.Models;
 
@@ -29,11 +30,26 @@ public sealed partial class SkiaLayoutAnalyzer : ILayoutAnalyzer
         public double AverageLineHeight => Lines.Count == 0 ? 16.0 : Lines.Average(l => (double)l.Bounds.Height);
     }
 
+    public async Task<(OcrResult Ocr, LayoutDocument Layout)> RecognizeAndAnalyzeAsync(
+        IOcrEngine engine, CaptureResult capture, Action onAnalyzing, CancellationToken ct = default)
+    {
+        using var frame = new SkiaOcrFrame(capture.PngBytes);
+        var ocr = await frame.RecognizeAsync(engine, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        onAnalyzing();
+        return (ocr, AnalyzeBitmap(frame.Bitmap, capture.PixelWidth, capture.PixelHeight, ocr));
+    }
+
     public LayoutDocument Analyze(byte[] pngBytes, int width, int height, OcrResult ocrResult)
     {
         ArgumentNullException.ThrowIfNull(ocrResult);
 
         using var bitmap = pngBytes is { Length: > 0 } ? SKBitmap.Decode(pngBytes) : null;
+        return AnalyzeBitmap(bitmap, width, height, ocrResult);
+    }
+
+    private static LayoutDocument AnalyzeBitmap(SKBitmap? bitmap, int width, int height, OcrResult ocrResult)
+    {
         var imgWidth = width > 0 ? width : bitmap?.Width ?? 0;
         var imgHeight = height > 0 ? height : bitmap?.Height ?? 0;
 

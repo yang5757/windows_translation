@@ -3,7 +3,7 @@ using WindowsTranslation.Core.Models;
 
 namespace WindowsTranslation.Capture.Ocr;
 
-public sealed class FallbackOcrEngine : IOcrEngine
+public sealed class FallbackOcrEngine : IOcrEngine, ISkiaOcrEngine
 {
     private readonly IOcrEngine _primary;
     private readonly IOcrEngine _fallback;
@@ -22,8 +22,13 @@ public sealed class FallbackOcrEngine : IOcrEngine
         ? $"{_primary.StatusDetail}（支持降级至 {_fallback.Kind}）"
         : $"主引擎不可用，将降级至 {_fallback.Kind}：{_fallback.StatusDetail}";
 
-    public async Task<OcrResult> RecognizeAsync(byte[] pngBytes, CancellationToken ct = default)
+    public Task<OcrResult> RecognizeAsync(byte[] pngBytes, CancellationToken ct = default)
+        => SkiaOcrFrame.RecognizeStandaloneAsync(this, pngBytes, ct);
+
+    async Task<OcrResult> ISkiaOcrEngine.RecognizeAsync(SkiaOcrFrame frame, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+        var pngBytes = frame.PngBytes;
         if (!_primary.IsAvailable)
         {
             if (!_fallback.IsAvailable)
@@ -43,7 +48,7 @@ public sealed class FallbackOcrEngine : IOcrEngine
         {
             if (_primary is RapidOcrOnnxEngine { IsLatinOnlyModel: true } && _fallback.IsAvailable)
             {
-                var primaryTask = _primary.RecognizeAsync(pngBytes, ct);
+                var primaryTask = frame.RecognizeAsync(_primary, ct);
                 var fallbackTask = TryRunWinRtGuardAsync(pngBytes, ct);
                 await Task.WhenAll((Task)primaryTask, (Task)fallbackTask).ConfigureAwait(false);
 
@@ -58,7 +63,7 @@ public sealed class FallbackOcrEngine : IOcrEngine
                 return primaryResult;
             }
 
-            return await _primary.RecognizeAsync(pngBytes, ct).ConfigureAwait(false);
+            return await frame.RecognizeAsync(_primary, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -66,6 +71,7 @@ public sealed class FallbackOcrEngine : IOcrEngine
         }
         catch (Exception ex) when (_fallback.IsAvailable)
         {
+            ct.ThrowIfCancellationRequested();
             var fallbackResult = await _fallback.RecognizeAsync(pngBytes, ct).ConfigureAwait(false);
             var warning = CombineWarnings(
                 $"主 OCR 引擎 ({_primary.Kind}) 执行失败（{ex.Message}），已自动降级为 {_fallback.Kind}。",

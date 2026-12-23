@@ -29,6 +29,15 @@ public interface IOcrEngineFactory
 public interface ILayoutAnalyzer
 {
     LayoutDocument Analyze(byte[] pngBytes, int width, int height, OcrResult ocrResult);
+
+    async Task<(OcrResult Ocr, LayoutDocument Layout)> RecognizeAndAnalyzeAsync(
+        IOcrEngine engine, CaptureResult capture, Action onAnalyzing, CancellationToken ct = default)
+    {
+        var ocr = await engine.RecognizeAsync(capture.PngBytes, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        onAnalyzing();
+        return (ocr, Analyze(capture.PngBytes, capture.PixelWidth, capture.PixelHeight, ocr));
+    }
 }
 
 public interface ITranslationProvider

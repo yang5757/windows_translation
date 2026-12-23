@@ -57,11 +57,9 @@ public sealed class TranslationPipeline
 
         progress?.Report(new PipelineProgress(PipelineStage.Recognizing, "正在执行 OCR 文字识别..."));
         var ocrEngine = _ocrFactory.GetEngine(settings.Ocr);
-        var ocrResult = await ocrEngine.RecognizeAsync(capture.PngBytes, ct).ConfigureAwait(false);
-        ct.ThrowIfCancellationRequested();
-
-        progress?.Report(new PipelineProgress(PipelineStage.AnalyzingLayout, "正在分析版面与段落层级..."));
-        var layout = _layoutAnalyzer.Analyze(capture.PngBytes, capture.PixelWidth, capture.PixelHeight, ocrResult);
+        var (ocrResult, layout) = await _layoutAnalyzer.RecognizeAndAnalyzeAsync(ocrEngine, capture,
+            () => progress?.Report(new PipelineProgress(PipelineStage.AnalyzingLayout, "正在分析版面与段落层级...")),
+            ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
 
         var translatableBlocks = layout.Blocks.Where(b => b.IsTranslatable).ToList();
