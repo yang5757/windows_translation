@@ -12,7 +12,7 @@
                 <DockPanel>
                     <Button DockPanel.Dock="Right" Content="×" FontSize="18" Padding="9,1" Margin="6"
                             Style="{StaticResource DialogSecondaryButtonStyle}" Click="OnClose"
-                            ToolTip="关闭并取消翻译" AutomationProperties.Name="关闭划词翻译" />
+                            ToolTip="关闭并取消翻译 (Esc)" AutomationProperties.Name="关闭划词翻译" />
                     <StackPanel Orientation="Horizontal" Margin="16,0,0,0" VerticalAlignment="Center">
                         <TextBlock Text="划词翻译" FontSize="14" FontWeight="SemiBold" Foreground="#1D4ED8" />
                         <TextBlock x:Name="Target" Margin="12,1,0,0" Foreground="#516784" />

@@ -1,5 +1,7 @@
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Interop;
+using WindowsTranslation.App.Helpers;
 using WindowsTranslation.App.Interop;
 using WindowsTranslation.Core.Models;
 using WindowsTranslation.Core.Services;
@@ -8,6 +10,7 @@ namespace WindowsTranslation.App.Windows;
 
 public partial class SelectionWindow : Window
 {
+    private const int EscapeHotkeyId = 1;
     private readonly System.Drawing.Point _anchor = System.Windows.Forms.Cursor.Position;
     private Action? _action;
     private bool _moved;
@@ -37,6 +40,20 @@ public partial class SelectionWindow : Window
         {
             Win32Interop.SetToolWindowStyle(this);
             Win32Interop.TryExcludeFromCapture(this);
+            // ShowActivated is false so the source application keeps its selection.
+            var hwnd = Win32Interop.GetHandle(this);
+            var source = HwndSource.FromHwnd(hwnd);
+            if (source is not null && Win32Interop.RegisterHotKey(hwnd, EscapeHotkeyId,
+                    HotkeyParser.ModNoRepeat, (uint)KeyInterop.VirtualKeyFromKey(Key.Escape)))
+            {
+                Hint.Text = "按 Esc 取消";
+                source.AddHook(OnWindowMessage);
+                Closing += (_, _) =>
+                {
+                    Win32Interop.UnregisterHotKey(hwnd, EscapeHotkeyId);
+                    source.RemoveHook(OnWindowMessage);
+                };
+            }
         };
         SizeChanged += (_, _) => PositionByCursor();
     }
@@ -139,8 +156,20 @@ public partial class SelectionWindow : Window
         DragMove();
     }
 
+    private nint OnWindowMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
+    {
+        if (message == Win32Interop.WmHotkey && wParam == EscapeHotkeyId)
+        {
+            handled = true;
+            Close();
+        }
+        return 0;
+    }
+
     private void OnKeyPressed(object sender, System.Windows.Input.KeyEventArgs e)
     {
-        if (e.Key == Key.Escape) Close();
+        if (e.Key != Key.Escape || Keyboard.Modifiers != ModifierKeys.None) return;
+        e.Handled = true;
+        Close();
     }
 }
