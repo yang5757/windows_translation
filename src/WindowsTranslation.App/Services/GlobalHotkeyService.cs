@@ -11,7 +11,8 @@ public enum HotkeyAction
     TranslateRegion = 1002,
     ToggleMode = 1003,
     ToggleVisibility = 1004,
-    StopTts = 1005
+    StopTts = 1005,
+    TranslateSelection = 1006
 }
 
 public sealed class GlobalHotkeyService : IDisposable
@@ -47,6 +48,7 @@ public sealed class GlobalHotkeyService : IDisposable
         TryRegister(HotkeyAction.ToggleMode, "切换模式", settings.ToggleMode, warnings);
         TryRegister(HotkeyAction.ToggleVisibility, "显示/隐藏覆盖层", settings.ToggleVisibility, warnings);
         TryRegister(HotkeyAction.StopTts, "停止朗读", settings.StopTts, warnings);
+        TryRegister(HotkeyAction.TranslateSelection, "划词翻译", settings.TranslateSelection, warnings);
 
         return warnings;
     }
@@ -81,7 +83,7 @@ public sealed class GlobalHotkeyService : IDisposable
         }
     }
 
-    private void UnregisterAll()
+    public void UnregisterAll()
     {
         foreach (var id in _registeredIds)
         {
@@ -96,7 +98,7 @@ public sealed class GlobalHotkeyService : IDisposable
         if (msg == Win32Interop.WmHotkey)
         {
             var id = wParam.ToInt32();
-            if (Enum.IsDefined(typeof(HotkeyAction), id))
+            if (_registeredIds.Contains(id))
             {
                 HotkeyPressed?.Invoke(this, (HotkeyAction)id);
                 handled = true;

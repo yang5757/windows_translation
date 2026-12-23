@@ -150,7 +150,7 @@
             </TabItem>
 
             <!-- Tab 2: Doubao TTS 3.0 -->
-            <TabItem Header="语音朗读" Padding="14,7">
+            <TabItem x:Name="SpeechTab" Header="语音朗读" Padding="14,7">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16">
                     <StackPanel>
                         <TextBlock Text="豆包大模型语音合成 3.0 配置" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,12" />
@@ -422,6 +422,7 @@
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
 
                             <TextBlock Grid.Row="0" Grid.Column="0" Text="翻译当前窗口" VerticalAlignment="Center" Margin="0,5" />
@@ -443,9 +444,52 @@
                             <TextBlock Grid.Row="4" Grid.Column="0" Text="停止语音朗读" VerticalAlignment="Center" Margin="0,5" />
                             <TextBox x:Name="HkStopTtsBox" Grid.Row="4" Grid.Column="1" Height="30" Padding="8,4" Margin="0,4"
                                      PreviewKeyDown="OnHotkeyBoxPreviewKeyDown" />
+
+                            <TextBlock Grid.Row="5" Text="划词翻译" VerticalAlignment="Center" Margin="0,5" />
+                            <TextBox x:Name="HkTranslateSelectionBox" Grid.Row="5" Grid.Column="1" Height="30" Padding="8,4" Margin="0,4"
+                                     AutomationProperties.Name="划词翻译快捷键" PreviewKeyDown="OnHotkeyBoxPreviewKeyDown" />
                         </Grid>
+                        <TextBlock Foreground="#516784" FontSize="12" Margin="0,6,0,0" TextWrapping="Wrap"
+                                   Text="在其他应用中选中文字，再按划词快捷键翻译。按退格键清空可停用。图片文字请用框选翻译。" />
 
                         <TextBlock x:Name="HotkeyValidationText" Foreground="#DC2626" Margin="0,8,0,0" TextWrapping="Wrap" />
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+            <TabItem x:Name="SelectionTab" Header="划词翻译">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="18">
+                    <StackPanel TextElement.Foreground="#14243C" TextElement.FontSize="13">
+                        <TextBlock Text="划词翻译" FontSize="21" FontWeight="SemiBold" />
+                        <TextBlock Text="在其他应用中选中文字，按快捷键查看翻译。" Margin="0,6,0,18" Foreground="#516784" />
+                        <DockPanel>
+                            <TextBlock Text="划词快捷键" Width="125" VerticalAlignment="Center" />
+                            <TextBox x:Name="SelectionShortcut" Height="32" Padding="8,5" MaxWidth="240"
+                                     HorizontalAlignment="Left" Width="210" PreviewKeyDown="OnHotkeyBoxPreviewKeyDown"
+                                     AutomationProperties.Name="划词快捷键" ToolTip="按组合键修改，按退格键停用" />
+                        </DockPanel>
+                        <Separator Margin="0,20" />
+                        <TextBlock Text="英语发音" FontWeight="SemiBold" Foreground="#1D4ED8" FontSize="14" />
+                        <CheckBox x:Name="SelectionPhoneticsCheck" Content="显示英语音标（美式 IPA）" Margin="0,12,0,6" />
+                        <TextBlock Text="使用本地词典，短语按词标注。没有收录的词会跳过。" Foreground="#516784" Margin="20,0,0,0" />
+                        <Separator Margin="0,20" />
+                        <TextBlock Text="划词朗读" FontWeight="SemiBold" Foreground="#1D4ED8" FontSize="14" />
+                        <StackPanel Orientation="Horizontal" Margin="0,14,0,12">
+                            <RadioButton x:Name="SelectionManual" GroupName="SelectionPlayback" Content="手动朗读" Width="125" />
+                            <RadioButton x:Name="SelectionAuto" GroupName="SelectionPlayback" Content="翻译成功后自动朗读" />
+                        </StackPanel>
+                        <DockPanel>
+                            <TextBlock Text="朗读内容" Width="125" VerticalAlignment="Center" />
+                            <ComboBox x:Name="SelectionContentCombo" Height="32" Width="210" HorizontalAlignment="Left"
+                                      AutomationProperties.Name="划词朗读内容">
+                                <ComboBoxItem Content="译文" Tag="TranslatedText" />
+                                <ComboBoxItem Content="原文" Tag="SourceText" />
+                                <ComboBoxItem Content="原文和译文" Tag="Bilingual" />
+                            </ComboBox>
+                        </DockPanel>
+                        <TextBlock Text="朗读会将所选内容发送给豆包语音服务，可能产生费用。音标仅用于显示。"
+                                   TextWrapping="Wrap" Foreground="#516784" Margin="0,12,0,14" />
+                        <Button Content="设置语音密钥、音色和语速" Style="{StaticResource DialogSecondaryButtonStyle}"
+                                HorizontalAlignment="Left" Padding="12,6" Click="OnSpeechSettingsClick" />
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>

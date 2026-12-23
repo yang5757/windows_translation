@@ -130,6 +130,18 @@ public partial class SettingsWindow : Window
 
         HkTranslateWindowBox.Text = s.Hotkeys.TranslateWindow;
         HkTranslateRegionBox.Text = s.Hotkeys.TranslateRegion;
+        HkTranslateSelectionBox.Text = s.Hotkeys.TranslateSelection;
+        SelectionShortcut.SetBinding(System.Windows.Controls.TextBox.TextProperty,
+            new System.Windows.Data.Binding("Text")
+            {
+                Source = HkTranslateSelectionBox,
+                Mode = System.Windows.Data.BindingMode.TwoWay,
+                UpdateSourceTrigger = System.Windows.Data.UpdateSourceTrigger.PropertyChanged
+            });
+        SelectionPhoneticsCheck.IsChecked = s.Overlay.ShowSelectionPhonetics;
+        SelectionAuto.IsChecked = s.Overlay.AutoSpeakSelection;
+        SelectionManual.IsChecked = !s.Overlay.AutoSpeakSelection;
+        SelectComboByTag(SelectionContentCombo, s.Overlay.SelectionSpeechContent.ToString());
         HkToggleModeBox.Text = s.Hotkeys.ToggleMode;
         HkToggleVisibilityBox.Text = s.Hotkeys.ToggleVisibility;
         HkStopTtsBox.Text = s.Hotkeys.StopTts;
@@ -146,6 +158,9 @@ public partial class SettingsWindow : Window
         s.Overlay.ToolbarOpacity = BarOpacity.Value;
         s.Overlay.PinPlayback = BarPinPlay.IsChecked == true;
         s.Overlay.PinVisibility = BarPinVisibility.IsChecked == true;
+        s.Overlay.ShowSelectionPhonetics = SelectionPhoneticsCheck.IsChecked == true;
+        s.Overlay.AutoSpeakSelection = SelectionAuto.IsChecked == true;
+        s.Overlay.SelectionSpeechContent = ParseSelectedTag(SelectionContentCombo, TtsTargetContent.TranslatedText);
 
         s.DeepSeek.BaseUrl = DsBaseUrlBox.Text.Trim();
         s.DeepSeek.ApiKey = ShowDsKeyCheck.IsChecked == true ? DsApiKeyPlainBox.Text.Trim() : DsApiKeyPasswordBox.Password.Trim();
@@ -185,6 +200,7 @@ public partial class SettingsWindow : Window
 
         s.Hotkeys.TranslateWindow = HkTranslateWindowBox.Text.Trim();
         s.Hotkeys.TranslateRegion = HkTranslateRegionBox.Text.Trim();
+        s.Hotkeys.TranslateSelection = HkTranslateSelectionBox.Text.Trim();
         s.Hotkeys.ToggleMode = HkToggleModeBox.Text.Trim();
         s.Hotkeys.ToggleVisibility = HkToggleVisibilityBox.Text.Trim();
         s.Hotkeys.StopTts = HkStopTtsBox.Text.Trim();
@@ -492,6 +508,8 @@ public partial class SettingsWindow : Window
         }
     }
 
+    private void OnSpeechSettingsClick(object sender, RoutedEventArgs e) => SettingsTabs.SelectedItem = SpeechTab;
+
     private void OnHotkeyBoxPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
         if (sender is not System.Windows.Controls.TextBox tb) return;
@@ -514,9 +532,9 @@ public partial class SettingsWindow : Window
     private void OnPreset(object sender, RoutedEventArgs e)
     {
         var prefix = (string)((System.Windows.Controls.Button)sender).Tag;
-        var boxes = new[] { HkTranslateWindowBox, HkTranslateRegionBox, HkToggleModeBox, HkToggleVisibilityBox, HkStopTtsBox };
+        var boxes = new[] { HkTranslateWindowBox, HkTranslateRegionBox, HkToggleModeBox, HkToggleVisibilityBox, HkStopTtsBox, HkTranslateSelectionBox };
         for (var i = 0; i < boxes.Length; i++)
-            boxes[i].Text = prefix + (prefix == "Ctrl+" ? $"F{i + 6}" : "TRBHS"[i].ToString());
+            boxes[i].Text = prefix + (prefix == "Ctrl+" ? $"F{i + 6}" : "TRBHSG"[i].ToString());
         HotkeyValidationText.Text = string.Empty;
     }
 
@@ -525,6 +543,7 @@ public partial class SettingsWindow : Window
         var defaults = new HotkeySettings();
         HkTranslateWindowBox.Text = defaults.TranslateWindow;
         HkTranslateRegionBox.Text = defaults.TranslateRegion;
+        HkTranslateSelectionBox.Text = defaults.TranslateSelection;
         HkToggleModeBox.Text = defaults.ToggleMode;
         HkToggleVisibilityBox.Text = defaults.ToggleVisibility;
         HkStopTtsBox.Text = defaults.StopTts;
@@ -550,6 +569,7 @@ public partial class SettingsWindow : Window
         Check("切换模式", HkToggleModeBox);
         Check("显示/隐藏覆盖层", HkToggleVisibilityBox);
         Check("停止朗读", HkStopTtsBox);
+        Check("划词翻译", HkTranslateSelectionBox);
 
         if (errors.Count > 0)
         {

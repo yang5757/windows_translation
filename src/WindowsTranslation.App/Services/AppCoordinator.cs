@@ -35,6 +35,7 @@ public sealed class AppCoordinator : IDisposable
     private nint _lastExternalHwnd;
     private CancellationTokenSource? _translationCts;
     private SettingsWindow? _openSettingsWindow;
+    private SelectionWindow? _selectionWindow;
     private bool _disposed;
 
     public AppCoordinator()
@@ -182,6 +183,7 @@ public sealed class AppCoordinator : IDisposable
         if (hwnd == Win32Interop.GetHandle(_floatingBar)) return true;
         if (hwnd == Win32Interop.GetHandle(_overlay)) return true;
         if (hwnd == Win32Interop.GetHandle(_openSettingsWindow)) return true;
+        if (hwnd == Win32Interop.GetHandle(_selectionWindow)) return true;
         return false;
     }
 
@@ -194,6 +196,9 @@ public sealed class AppCoordinator : IDisposable
                 break;
             case HotkeyAction.TranslateRegion:
                 _ = TranslateRegionAsync();
+                break;
+            case HotkeyAction.TranslateSelection:
+                _ = TranslateSelectionAsync();
                 break;
             case HotkeyAction.ToggleMode:
                 ToggleMode();
@@ -212,6 +217,85 @@ public sealed class AppCoordinator : IDisposable
                 _providers.TtsPlaybackController.Stop();
                 break;
         }
+    }
+
+    private async Task TranslateSelectionAsync()
+    {
+        if (_disposed || _openSettingsWindow != null) return;
+        var target = Win32Interop.GetForegroundWindow();
+        if (target == 0 || IsOwnWindow(target))
+        {
+            _floatingBar.ShowTransientMessage("请在其他应用中选中文字，再按划词快捷键。");
+            return;
+        }
+
+        _selectionWindow?.Close();
+        var settings = _settings.DeepSeek.Clone();
+        var window = _selectionWindow = new SelectionWindow(settings.TargetLanguage, _settings.Overlay);
+        using var cts = new CancellationTokenSource();
+        void Cancel(object? sender, EventArgs e) => cts.Cancel();
+        window.Closed += Cancel;
+        window.Closed += (_, _) =>
+        {
+            if (_selectionWindow == window) _selectionWindow = null;
+            var player = _providers.TtsPlaybackController;
+            if (player.Current.ActiveBlockId == window.SpeechId) player.Stop();
+        };
+        window.Show();
+        var reading = true;
+        try
+        {
+            var source = await SelectedTextReader.ReadAsync(target, settings.MaxBatchChars, cts.Token);
+            cts.Token.ThrowIfCancellationRequested();
+            window.ShowSource(source);
+            reading = false;
+            var text = await _pipeline.TranslateSelectionAsync(source, settings, cts.Token);
+            if (!cts.IsCancellationRequested)
+                await ShowSelectionResultAsync(window, source, text);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (cts.IsCancellationRequested) return;
+            if (reading && ex is UnauthorizedAccessException)
+                window.ShowError(ex.Message, "关闭");
+            else if (reading)
+            {
+                var message = ex switch
+                {
+                    TimeoutException => "应用响应超时，请重试或使用框选翻译。",
+                    InvalidOperationException => ex.Message,
+                    _ => "无法读取所选文字，请重试或使用框选翻译。"
+                };
+                window.ShowError(message, "框选翻译", () => _ = TranslateRegionAsync());
+            }
+            else window.ShowError(ex.Message, "打开设置", OpenSettings);
+        }
+        finally
+        {
+            window.Closed -= Cancel;
+        }
+    }
+
+    private Task ShowSelectionResultAsync(SelectionWindow window, string source, string translation)
+    {
+        var paragraph = new DocumentBlock(window.SpeechId, DocumentBlockKind.Paragraph, default,
+            source, null, default, default, 0, false, 0);
+        var block = new TranslatedBlock(paragraph, translation, false);
+        window.SpeechRequested += async (_, _) =>
+        {
+            if (_selectionWindow != window || _disposed) return;
+            var player = _providers.TtsPlaybackController;
+            var state = player.Current;
+            if (state.ActiveBlockId == window.SpeechId && state.Status != TtsPlaybackStatus.Error)
+            {
+                player.Stop();
+                return;
+            }
+            await SafeRunTtsAsync(() => player.SpeakSingleBlockAsync(block,
+                _settings.Overlay.SelectionSpeechContent, _settings.DoubaoTts.Clone()));
+        };
+        return window.ShowTranslationAsync(translation);
     }
 
     private nint ResolveTargetWindowHandle()
@@ -268,6 +352,7 @@ public sealed class AppCoordinator : IDisposable
 
     public async Task TranslateRegionAsync()
     {
+        _selectionWindow?.Close();
         var wasOverlayVisible = _overlay.IsVisible;
         if (wasOverlayVisible)
         {
@@ -421,6 +506,7 @@ public sealed class AppCoordinator : IDisposable
 
     public void StopAndPauseTranslation()
     {
+        _selectionWindow?.Close();
         var wasFollowing = _settings.Overlay.AutoFollowEnabled;
         _settings.Overlay.AutoFollowEnabled = false;
         _autoFollow.StopTracking();
@@ -518,6 +604,7 @@ public sealed class AppCoordinator : IDisposable
 
     private void OnLanguageChanged()
     {
+        _selectionWindow?.Close();
         CancelActiveTranslation();
         SyncBar();
         var message = $"目标语言已切换为 {_settings.DeepSeek.TargetLanguage}";
@@ -610,6 +697,7 @@ public sealed class AppCoordinator : IDisposable
             if (_disposed) return;
             _floatingBar.UpdateTtsSnapshot(snapshot);
             _overlay.HighlightTtsBlock(snapshot.ActiveBlockId);
+            _selectionWindow?.UpdateSpeech(_providers.TtsPlaybackController.Current);
         });
     }
 
@@ -676,6 +764,9 @@ public sealed class AppCoordinator : IDisposable
             _capture.OcrEngineFactory);
 
         _openSettingsWindow = dialog;
+        _selectionWindow?.Close();
+        // Let the shortcut editor receive combinations already registered by this instance.
+        _hotkeys.UnregisterAll();
         try
         {
             var saved = dialog.ShowDialog();
@@ -691,15 +782,10 @@ public sealed class AppCoordinator : IDisposable
                 _floatingBar.ApplyPreferences(_settings.Overlay);
                 _overlay.ApplySettings(_settings.Overlay);
 
-                var warnings = _hotkeys.ApplySettings(_settings.Hotkeys);
                 if (languageChanged) OnLanguageChanged();
-                else SyncBar();
-                if (warnings.Count > 0)
+                else
                 {
-                    _floatingBar.ShowTransientMessage($"设置已保存，快捷键冲突：{string.Join("；", warnings)}", isError: true);
-                }
-                else if (!languageChanged)
-                {
+                    SyncBar();
                     _floatingBar.ShowTransientMessage("设置已保存并立即生效");
                 }
             }
@@ -707,6 +793,12 @@ public sealed class AppCoordinator : IDisposable
         finally
         {
             _openSettingsWindow = null;
+            if (!_disposed)
+            {
+                var warnings = _hotkeys.ApplySettings(_settings.Hotkeys);
+                if (warnings.Count > 0)
+                    _floatingBar.ShowTransientMessage($"快捷键提示：{string.Join("；", warnings)}", isError: true);
+            }
         }
 
         if (dialog.StartRegionAfterSave) _ = TranslateRegionAsync();
@@ -733,6 +825,7 @@ public sealed class AppCoordinator : IDisposable
         }
 
         _disposed = true;
+        _selectionWindow?.Close();
         _foregroundTracker.Stop();
         CancelActiveTranslation();
 
