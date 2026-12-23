@@ -1,0 +1,5 @@
+timestamp	task	phase	decision	reason	evidence	result
+2026-12-22T11:01:10.109401+00:00	selection	baseline	使用显式全局快捷键及系统文本选区	避免改写剪贴板或误发历史内容	ce1601f，GlobalHotkeyService 和 AppCoordinator	新分支 codex/selection-translation，基线 44 项测试
+2026-12-22T11:10:49.190185+00:00	selection	implementation	独立划词弹窗，快捷键默认 Ctrl+Alt+G	保留截图和阅读进度，快速切换选区时关闭并取消前一次请求	SelectedTextReader，SelectionWindow，TranslationPipeline，GlobalHotkeyService	限定前台选区，使用现有翻译服务和缓存，提供手动框选入口
+2026-12-22T11:12:30.293821+00:00	selection	verification	使用单协调器与独立测试程序复核	排除重复启动造成的快捷键冲突	WPF 和 WinForms 选区、模拟延迟响应、旧配置测试及检查点	Debug 和 Release 各 47/47 通过，未访问真实云服务
+2026-12-23T01:19:05.298702+00:00	selection	speech	默认手动读译文，可自动朗读及控制本地音标显示	用户可按需触发语音服务，音标不混入语音或复制内容	独立 WPF 选区、模拟音频、设置回读、Debug 和 Release 各 51 项通过	Release 已更新，未测试真实云合成与音频设备
