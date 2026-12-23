@@ -1,0 +1,4 @@
+timestamp	task	phase	decision	reason	evidence	result
+2026-12-23T01:41:43.468148+00:00	ocr-perf	baseline	以 .NET 9 独立进程的 OCR 实测作为对照	隔离桌面、网络及 PowerShell 宿主	tools/OcrBenchmark，初始版本 21385e4 与 RapidOcrNet 1.0.2	九行桌面样本首轮 1521 ms，热中位 883.3 ms，分配 825.05 MiB，私有内存 801.3 MiB
+2026-12-23T01:49:00.051109+00:00	ocr-perf	implementation	固定 RapidOcrNet 4.2.0，关闭 CPU 内存池和工作线程自旋，同一帧复用解码结果	只升级库时小图 CPU 开销和混合负载后私有内存均有上升	桌面 17.88 MiB/次，混合负载结束时约 825 MiB；解码复用测试原路径失败	参数调整后试跑结束时 263 MiB，四组文本与坐标一致，复用和取消用例通过
+2026-12-23T01:53:13.394285+00:00	ocr-perf	verification	保留通过分组对照和运行中取消恢复的配置	三轮独立进程交替测试中，四组样本文字和位置一致，平均单次 CPU 时间及热耗时均降低	tools/OcrBenchmark/README.md，Release 和 Debug 各 53/53，135 次桌面识别输出一致	桌面热耗时降低 25.0%，托管分配降低 97.8%。Gen2 频率上升待跟踪。未测远端翻译、朗读

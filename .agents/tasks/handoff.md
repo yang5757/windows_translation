@@ -77,3 +77,36 @@
 - 设置中心新增「划词翻译」。`OverlaySettings` 保存朗读模式、内容和音标开关。默认手动朗读译文，音标默认显示。每个弹窗有独立语音段落标识，关闭时仅停止对应朗读。
 - 英语音标使用本地 `Resources/en_US.txt.gz`，同目录含来源与许可。音标只参与显示。自动朗读可能产生语音费用，默认关闭。
 - Debug 与 Release 各 51 项测试通过，现有 Release 启动路径已更新。使用模拟语音及音频输出验证了弹窗和状态，真实语音质量待测。详见 [检查点](../checkpoints/selection.md)。
+
+## ocr-perf · 2026-12-23 性能优化交接
+
+**第一阶段完成，剩余五个阶段。** 按 [任务清单](active.md) 依次推进自动跟随和截图、翻译请求、朗读、阅读器搜索、整机稳定性。目标是降低 CPU 和内存占用，缩短用户看到译文、听到朗读的等待时间，保持内容、位置与取消行为。
+
+### 工作区与已完成项
+
+- 分支 `codex/performance-optimization` 从 `main` 的 `21385e4` 开始。第一阶段 OCR 优化与基准工具已提交为 `b045ad3`。
+- Capture 将 RapidOcrNet 从 1.0.2 固定到 4.2.0，关闭 ONNX CPU 内存池和算子内线程自旋，向推理传递取消令牌。检测与中英识别模型保持一致，随包方向模型有变化，两版均未启用方向分类。
+- Core 的 `ILayoutAnalyzer` 和 `TranslationPipeline` 允许 OCR 与版面分析共用原图。Capture 的 `SkiaOcrFrame` 按请求释放，兼容降级包装和 WinRT。新增 `CaptureOcrLayoutTests` 用例检查复用和取消。详见 [决策](../memory/decisions.md) 与 [复盘](../memory/lessons.md)。
+- 相关文件包括 [SkiaOcrFrame.cs](../../src/WindowsTranslation.Capture/Ocr/SkiaOcrFrame.cs)、[基准工具](../../tools/OcrBenchmark/)、[检查点](../checkpoints/ocr-perf.md) 和 [审计](../audit/ocr-perf.tsv)。基准源代码和汇总数据已保存，临时旧版程序已清理，逐次输出未归档。
+
+### 已验证范围
+
+- 三轮交替对照中，九行英文热识别中位耗时从 782.2 降至 586.8 ms，每次 CPU 时间从 2661.5 降至 1592.0 ms，托管分配从 825.05 降至 17.88 MiB。四组结束时基准进程私有内存从 760.3 降至 263.0 MiB。四组 26 个文字框的文本和坐标一致。
+- 第一阶段 Debug、Release 各 53/53 通过，中途取消后同引擎可重试。运行 `dotnet run --project tools/OcrBenchmark -c Release -- --verify` 可复测当前版。基线重建、样本和统计口径见 [基准报告](../../tools/OcrBenchmark/README.md)，构建测试入口见 [检查点](../checkpoints/ocr-perf.md)。
+- 注意短句切换首张慢了 10.8 ms，桌面九次热识别的 Gen2 回收由 3 次增至 6 次。暗色段落仍有断行。独立 OCR 基准仅覆盖解码和识别，整款应用长期驻留、远端翻译及朗读首音尚未测量。
+
+### 从这里继续
+
+先在当前工作区记录自动跟随的静止与滚动基线。开启自动重译时，`WindowAutoFollowService.OnContentPollTick` 的定时器间隔为 350 ms。满足探测条件时调用整窗捕获，`Win32WindowCaptureService.CaptureWholeWindow` 编码 PNG 后计算哈希，探测方只用成功标志和哈希。先让探测跳过编码，单独验证节省量和变化响应，再调整轮询策略。保留独立的 120 ms 窗口位置跟踪。
+
+## app-icon · 2026-12-23 应用图标已接入 Release
+
+- 提交 `3f68be9` 新增蓝紫双气泡「文 / A」图标，包含 [SVG 源图](../../src/WindowsTranslation.App/Resources/AppIcon.svg) 和 [多尺寸 ICO](../../src/WindowsTranslation.App/Resources/AppIcon.ico)。
+- `WindowsTranslation.App.csproj` 将 ICO 设为程序图标并嵌入 WPF 资源。托盘、悬浮条和设置窗口共用该资源，已移除托盘运行时绘制「译」字的代码。ICO 包含 16–256 px 共 12 档，16、20、24 px 单独加粗。构建直接使用 ICO，修改 SVG 后需重新导出 ICO 并检查小尺寸。
+- 旧版退出后，在仓库根目录运行 `dotnet build WindowsTranslation.sln -c Release --no-restore` 和 `dotnet test WindowsTranslation.sln -c Release --no-build`，构建零警告、零错误，53/53 通过。提取的程序图标、托盘图标和悬浮条渲染结果与预览版一致，设置窗口成功加载图标。
+- 已从原路径 `src/WindowsTranslation.App/bin/Release/net9.0-windows10.0.19041.0/WindowsTranslation.App.exe` 启动并确认窗口正常响应。后续沿用此路径，`bin/IconPreview` 仅用于临时验证。
+- [性能优化计划](active.md) 仍为第一阶段完成，剩余五个阶段。下次从第二阶段自动跟随与截图基线开始。
+
+## selection · Esc 取消划词翻译
+
+- 提交 `9e07857` 让未获得焦点的划词弹窗也能响应 Esc。弹窗关闭时释放按键，取消对应的翻译与朗读。跨进程验证、按键冲突和连续打开测试见 [划词检查点](../checkpoints/selection.md)。

@@ -53,3 +53,14 @@
 ## 10. 手动装配 WPF 窗口时留意应用启动回调
 - 在同一进程创建项目 App 并手动构造测试用 AppCoordinator，运行 Dispatcher 后可能让启动逻辑再次注册全局快捷键。把默认键从 Ctrl+Alt+Q 换为 Ctrl+Alt+G 后，占用提示随默认值一起移动，旧默认值恢复可注册。
 - 要测试单个协调器，使用基础 WPF Application 和项目 Styles/Theme.xaml 资源，配合隔离的设置存储。以此方式复测，两个组合均可注册。验证外部冲突时应显式用独立注册者占用测试键。
+
+## 11. OCR 升级要同时看托管分配、进程内存和 CPU
+
+- 升级识别库或调整推理参数时，先在独立 Release 进程固定样本、模型和线程数。交替运行新旧版本，分别记录首次、预热后、切换样本和连续运行的表现。逐框比对文字和坐标，再解释性能变化。
+- 本次仅升级库时，桌面单次托管分配已降至 17.88 MiB，短句 CPU 时间却上升，四组结束时进程私有内存约 825 MiB。组合关闭 CPU 内存池和线程自旋后，组末私有内存降至 263.0 MiB。两项设置一起测量，无法单独归因。
+- 热耗时改善也可能掩盖回退。切到短句时首张从 184.9 增至 195.7 ms，桌面九次热识别的 Gen2 回收从 3 次增至 6 次。135 次热识别期间出现内存回落，仍需在应用长跑中复测。详见 [基准报告](../../tools/OcrBenchmark/README.md) 和 [中间试验](../checkpoints/ocr-perf.md)。
+
+## 12. 用阶段边界验证截图是否真的只解码一次
+
+- 两次解码同一 PNG 也能得到相同布局，只比较最终文本和颜色无法检出重复解码。在测试专用的合成深色截图上保留副本，等 OCR 完成、布局开始时清空输入字节。旧路径二次解码失败，共用原图后背景颜色和文字块与独立解析副本一致。
+- 修改 OCR 降级、缩放或位图释放时，复跑 [CaptureOcrLayoutTests](../../tests/WindowsTranslation.Tests/CaptureOcrLayoutTests.cs) 中的 `RapidOcr_FallbackWrapperReusesOriginalPixelsDuringLayout` 和 `OcrCancellation_DoesNotTriggerFallbackOrLayout`。此方法仅用于测试自有输入，生产截图可能仍由其他消费者使用。

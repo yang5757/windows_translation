@@ -33,3 +33,9 @@
 - **代价**：依赖启发式字符比例判定，极端短混排词组可能需要手动调整阈值。
 - **重新评估条件**：若引入多语种（法/德/西/俄等拉丁语系互译），需将同语种跳过逻辑升级为轻量语种检测。
 - **相关代码**：`src/WindowsTranslation.Core/Services/TranslationPipeline.cs`、`src/WindowsTranslation.App/Windows/OverlayWindow.xaml.cs`。
+
+## 2026-12-23 — OCR 与版面分析在一次请求内共享原图
+
+- **背景与选择**　原流程先后解码同一份 PNG。性能分支将原始位图的所有权放在 Capture 的 [SkiaOcrFrame](../../src/WindowsTranslation.Capture/Ocr/SkiaOcrFrame.cs)，按需解码，等待识别和布局完成后释放。小图放大副本仅供识别，布局采样原始像素。
+- **兼容性与代价**　Core 的 `ILayoutAnalyzer.RecognizeAndAnalyzeAsync` 提供原有两步实现。Skia 路径多维护一个请求对象和内部接口，避免 Core 引用 Skia 或由长期缓存的引擎持有截图。WinRT 仍接收 PNG，沿用此前的中英模型和降级策略。
+- **重新评估条件**　第二阶段若要跨帧复用，先明确窗口、尺寸、DPI、设置变化和取消时的失效规则及内存上限。本次复用只在单次请求内有效。验证见 [检查点](../checkpoints/ocr-perf.md)。
