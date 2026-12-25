@@ -134,3 +134,9 @@
 - `codex/performance-optimization` 从 `bea8eb0`（第四阶段已单笔提交）继续。App 在 `OverlayWindow` 将卡片悬停工具条与右键菜单改为懒加载并冻结共享画刷，`OnReaderSearchChanged` 接入 `120 ms` 防抖（清空与 `Enter`/`F3` 即时刷新）和原地过滤/局部内联高亮，`HighlightTtsBlock` 改为 O(1) 更新并复用冻结画刷；并修复关闭/隐藏阅读器或原位覆盖层时停止覆盖层朗读及无焦点/穿透下全局 `Esc` 关闭（与划词/框选/设置窗让位协作）；同步修复 `ProvidersTests` 中一条预取测试的 `Playing` 状态等待竞态。代码及记录留在工作区，尚未提交。
 - Debug 与 Release 均 0 警告 0 错误，各 72/72 测试通过；.NET 9 WPF Release 80 段 + 3 配图 5 轮中位：开窗 `82.04 → 33.77 ms`（分配 `-67.6%`）、10 步搜索 `448.75 → 21.33 ms`（分配 `-93.3%`）、清空搜索 `85.08 → 9.89 ms`、80 步朗读高亮 `6.43 → 0.74 ms`（分配 `-96.0%`），命中导航与配图恢复一致性通过。详见 [第五阶段检查点](../checkpoints/reader-perf.md) 与 [审计](../audit/reader-perf.tsv)。
 - [性能计划](active.md) 完成 5/6。下一步进入第六阶段（收官）：对照总基线 `21385e4` 运行整机空闲、自动跟随、连续翻译朗读、反复开关与取消恢复，复测四组 OCR、暗色断行与短句切换并汇总全计划收益与测试。
+
+## stability-regression · 2026-12-25 第六阶段完成（性能优化计划 6/6 收官）
+
+- `codex/performance-optimization` 从 `60e7ce0` 继续，总基线 `21385e4`。审计全仓库缓存上限与生命周期，补齐 `AppCoordinator.Dispose()` 对 `TranslationCache` 与 `OcrEngineFactory` 的释放，拆分并按重绘清理 `OverlayWindow` 原位/阅读器边框字典。代码与收官记录留在工作区，尚未提交。
+- 对照 `21385e4` 的 .NET 9 WPF Release 整机对比：空闲自动跟随 6s 进程 CPU `437.5 → 218.8 ms`（`-50.0%`）；10 轮连续翻译+搜索+朗读单轮中位 `820.1 → 296.6 ms`（`-63.8%`）、P95 `1076.0 → 701.9 ms`（`-34.8%`）、搜索中位 `239.4 → 1.2 ms`、CPU `3671.9 → 1937.5 ms`（`-47.2%`）、Gen2 `3 → 0`；12 轮反复开关与取消恢复句柄净变化 `-5`（无泄漏）。四组中英 PP-OCRv5 与拉丁模型 `--verify` 全通过。
+- Debug 与 Release 均 0 警告 0 错误，各 72/72 测试通过。完整收益、回退项与模拟/真实服务边界见 [第六阶段检查点](../checkpoints/stability-regression.md) 与 [审计](../audit/stability-regression.tsv)。下一步可提交收官改动并按需合并 `codex/performance-optimization` 至 `main` 或执行在线 API 实机验收。

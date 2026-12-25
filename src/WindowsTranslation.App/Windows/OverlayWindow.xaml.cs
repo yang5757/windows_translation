@@ -55,7 +55,8 @@ public partial class OverlayWindow : Window
 
     private readonly Dictionary<string, Border> _inPlaceBlockBorders = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Border> _readerBlockCards = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, System.Windows.Media.Brush> _originalCardBorders = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, System.Windows.Media.Brush> _inPlaceOriginalBorders = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, System.Windows.Media.Brush> _readerOriginalBorders = new(StringComparer.Ordinal);
     private readonly List<ReaderCardItem> _readerCards = [];
     private TextBlock? _emptySearchBanner;
 
@@ -177,7 +178,8 @@ public partial class OverlayWindow : Window
         _highlightedReaderBlockId = null;
         _inPlaceBlockBorders.Clear();
         _readerBlockCards.Clear();
-        _originalCardBorders.Clear();
+        _inPlaceOriginalBorders.Clear();
+        _readerOriginalBorders.Clear();
         _readerCards.Clear();
         _emptySearchBanner = null;
         ReaderContentPanel.Children.Clear();
@@ -248,7 +250,7 @@ public partial class OverlayWindow : Window
             && !string.Equals(_highlightedInPlaceBlockId, blockId, StringComparison.Ordinal)
             && _inPlaceBlockBorders.TryGetValue(_highlightedInPlaceBlockId, out var prevInPlace))
         {
-            prevInPlace.BorderBrush = _originalCardBorders.TryGetValue("inplace:" + _highlightedInPlaceBlockId, out var orig)
+            prevInPlace.BorderBrush = _inPlaceOriginalBorders.TryGetValue(_highlightedInPlaceBlockId, out var orig)
                 ? orig
                 : WpfBrushes.Transparent;
             prevInPlace.BorderThickness = new Thickness(1);
@@ -269,7 +271,7 @@ public partial class OverlayWindow : Window
             && !string.Equals(_highlightedReaderBlockId, blockId, StringComparison.Ordinal)
             && _readerBlockCards.TryGetValue(_highlightedReaderBlockId, out var prevReader))
         {
-            prevReader.BorderBrush = _originalCardBorders.TryGetValue("reader:" + _highlightedReaderBlockId, out var orig)
+            prevReader.BorderBrush = _readerOriginalBorders.TryGetValue(_highlightedReaderBlockId, out var orig)
                 ? orig
                 : WpfBrushes.Transparent;
             prevReader.BorderThickness = new Thickness(3, 0, 0, 0);
@@ -350,6 +352,7 @@ public partial class OverlayWindow : Window
     {
         OverlayCanvas.Children.Clear();
         _inPlaceBlockBorders.Clear();
+        _inPlaceOriginalBorders.Clear();
         _highlightedInPlaceBlockId = null;
 
         if (_document is null)
@@ -543,7 +546,7 @@ public partial class OverlayWindow : Window
             OverlayCanvas.Children.Add(border);
 
             _inPlaceBlockBorders[block.Source.Id] = border;
-            _originalCardBorders["inplace:" + block.Source.Id] = subtleBorder;
+            _inPlaceOriginalBorders[block.Source.Id] = subtleBorder;
         }
     }
 
@@ -552,6 +555,7 @@ public partial class OverlayWindow : Window
         _searchDebounceTimer.Stop();
         ReaderContentPanel.Children.Clear();
         _readerBlockCards.Clear();
+        _readerOriginalBorders.Clear();
         _readerCards.Clear();
         _emptySearchBanner = null;
         _highlightedReaderBlockId = null;
@@ -685,7 +689,7 @@ public partial class OverlayWindow : Window
             ReaderContentPanel.Children.Add(item.Card);
             _readerCards.Add(item);
             _readerBlockCards[block.Source.Id] = item.Card;
-            _originalCardBorders["reader:" + block.Source.Id] = WpfBrushes.Transparent;
+            _readerOriginalBorders[block.Source.Id] = WpfBrushes.Transparent;
         }
 
         _emptySearchBanner = new TextBlock

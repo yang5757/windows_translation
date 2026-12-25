@@ -937,6 +937,8 @@ public sealed class AppCoordinator : IDisposable
         _providers.TtsPlaybackController.StateChanged -= OnTtsStateChanged;
         _providers.TtsPlaybackController.Stop();
         _providers.TtsPlaybackController.Dispose();
+        (_providers.TranslationCache as IDisposable)?.Dispose();
+        (_capture.OcrEngineFactory as IDisposable)?.Dispose();
 
         _autoFollow.Dispose();
         _hotkeys.Dispose();

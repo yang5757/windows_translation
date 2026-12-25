@@ -1,0 +1,3 @@
+timestamp	task	phase	decision	reason	evidence	result
+2026-12-25T07:06:52.829666+00:00	stability-regression	audit-fix	AppCoordinator.Dispose 补齐 TranslationCache 与 OcrEngineFactory 释放，OverlayWindow 按模式拆分并重绘清空边框字典	避免退出前 400ms 丢失待刷盘缓存、残留 ONNX 原生会话，以及自动跟随期间边框字典无界累积	源码审计与 Debug/Release 72/72 验证	所有缓存具备明确上限且退出路径完整释放
+2026-12-25T07:06:52.891601+00:00	stability-regression	verification	完成对照 21385e4 的整机稳定性长跑、四组中英与拉丁 OCR 复测及全六阶段收益/回退汇总	用同一 WPF Release 进程验证整机 CPU、内存、句柄、Gen2 与尾延迟，区分模拟与真实服务边界	空闲跟随 CPU 437.5->218.8ms(-50%)；连续10轮中位 820.1->296.6ms(-63.8%) P95 1076->701.9ms CPU -47.2% Gen2 3->0；开关取消12轮无句柄泄漏；OCR 四组+拉丁 --verify 通过；Debug/Release 72/72 通过	性能优化计划 6/6 收官，待授权提交与合并
