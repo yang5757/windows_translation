@@ -83,6 +83,7 @@ public sealed class HotkeySettings
     public string TranslateWindow { get; set; } = "Ctrl+Shift+T";
     public string TranslateRegion { get; set; } = "Ctrl+Shift+R";
     public string TranslateSelection { get; set; } = "Ctrl+Alt+G";
+    public string TranslateInput { get; set; } = "Ctrl+Alt+I";
     public string ToggleMode { get; set; } = "Ctrl+Shift+B";
     public string ToggleVisibility { get; set; } = "Ctrl+Shift+H";
     public string StopTts { get; set; } = "Ctrl+Shift+S";

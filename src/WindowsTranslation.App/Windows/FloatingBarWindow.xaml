@@ -65,12 +65,13 @@
                            RenderOptions.BitmapScalingMode="HighQuality" AutomationProperties.Name="窗口翻译" />
                     <Ellipse x:Name="StatusDot" Width="7" Height="7" Fill="{StaticResource SuccessBrush}" Margin="6,0" />
                 </StackPanel>
-                <WrapPanel x:Name="MainActions" MaxWidth="670">
+                <WrapPanel x:Name="MainActions" MaxWidth="730">
                     <Button x:Name="TranslateWindowButton" Style="{StaticResource ToolbarPrimaryButtonStyle}"
                             Content="整窗翻译" ToolTip="翻译当前活动窗口" Click="OnTranslateWindowClick" />
                     <Button x:Name="WindowPickerButton" Content="▾" Padding="6,5" Margin="0,0,4,0"
                             ToolTip="搜索并选择窗口" AutomationProperties.Name="选择窗口" Click="OnWindowPickerClick" />
                     <Button x:Name="TranslateRegionButton" Content="框选" ToolTip="框选翻译" Click="OnTranslateRegionClick" />
+                    <Button x:Name="TranslateInputButton" Content="输入" ToolTip="快捷键唤起输入框翻译 (Ctrl+Alt+I)" Click="OnTranslateInputClick" />
                     <Button x:Name="StopTranslationButton" Content="■ 停止" Foreground="#FDA4AF"
                             ToolTip="停止翻译、跟随和朗读" Click="OnCancelTaskClick" />
                     <ComboBox x:Name="TargetLanguageCombo" MinWidth="78" MaxWidth="120" SelectionChanged="OnTargetLanguageChanged"

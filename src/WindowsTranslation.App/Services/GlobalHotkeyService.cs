@@ -12,7 +12,8 @@ public enum HotkeyAction
     ToggleMode = 1003,
     ToggleVisibility = 1004,
     StopTts = 1005,
-    TranslateSelection = 1006
+    TranslateSelection = 1006,
+    TranslateInput = 1007
 }
 
 public sealed class GlobalHotkeyService : IDisposable
@@ -49,6 +50,7 @@ public sealed class GlobalHotkeyService : IDisposable
         TryRegister(HotkeyAction.ToggleVisibility, "显示/隐藏覆盖层", settings.ToggleVisibility, warnings);
         TryRegister(HotkeyAction.StopTts, "停止朗读", settings.StopTts, warnings);
         TryRegister(HotkeyAction.TranslateSelection, "划词翻译", settings.TranslateSelection, warnings);
+        TryRegister(HotkeyAction.TranslateInput, "输入翻译", settings.TranslateInput, warnings);
 
         return warnings;
     }

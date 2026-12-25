@@ -147,6 +147,7 @@ public sealed class ProvidersTests
             var settings = store.Load();
             Assert.Equal("F9", settings.Hotkeys.TranslateWindow);
             Assert.Equal("Ctrl+Alt+G", settings.Hotkeys.TranslateSelection);
+            Assert.Equal("Ctrl+Alt+I", settings.Hotkeys.TranslateInput);
             Assert.False(settings.Overlay.AutoSpeakSelection);
             Assert.True(settings.Overlay.ShowSelectionPhonetics);
             Assert.Equal(TtsTargetContent.TranslatedText, settings.Overlay.SelectionSpeechContent);
@@ -154,6 +155,7 @@ public sealed class ProvidersTests
             settings.Overlay.ShowSelectionPhonetics = false;
             settings.Overlay.SelectionSpeechContent = TtsTargetContent.SourceText;
             settings.Hotkeys.TranslateSelection = "F8";
+            settings.Hotkeys.TranslateInput = "F7";
             Assert.Equal("Segoe UI", settings.Overlay.ReaderFontFamily);
             Assert.Equal(1, settings.Overlay.ToolbarOpacity);
             settings.Overlay.ToolbarOpacity = 0.1;
@@ -166,12 +168,16 @@ public sealed class ProvidersTests
             var read = store.Load();
             Assert.Equal("editor", Assert.Single(read.Overlay.FavoriteApps));
             Assert.Equal("F8", read.Hotkeys.TranslateSelection);
+            Assert.Equal("F7", read.Hotkeys.TranslateInput);
             Assert.True(read.Overlay.AutoSpeakSelection);
             Assert.False(read.Overlay.ShowSelectionPhonetics);
             Assert.Equal(TtsTargetContent.SourceText, read.Overlay.SelectionSpeechContent);
             read.Hotkeys.TranslateSelection = "";
+            read.Hotkeys.TranslateInput = "";
             store.Save(read);
-            Assert.Empty(store.Load().Hotkeys.TranslateSelection);
+            var cleared = store.Load();
+            Assert.Empty(cleared.Hotkeys.TranslateSelection);
+            Assert.Empty(cleared.Hotkeys.TranslateInput);
             Assert.Equal(-850, read.Overlay.ToolbarX);
             Assert.Equal(0.55, read.Overlay.ToolbarOpacity);
             Assert.Equal(28, read.Overlay.ReaderFontSize);

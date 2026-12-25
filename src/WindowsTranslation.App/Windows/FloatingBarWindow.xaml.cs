@@ -16,6 +16,7 @@ public partial class FloatingBarWindow : Window
     public event EventHandler? TranslateWindowRequested;
     public event EventHandler<nint>? TranslateSpecificWindowRequested;
     public event EventHandler? TranslateRegionRequested;
+    public event EventHandler? TranslateInputRequested;
     public event EventHandler<OverlayRenderMode>? ModeSelected;
     public event EventHandler<bool>? OverlayVisibilityChanged;
     public event EventHandler<bool>? AutoFollowChanged;
@@ -357,6 +358,9 @@ public partial class FloatingBarWindow : Window
 
     private void OnTranslateRegionClick(object sender, RoutedEventArgs e) =>
         TranslateRegionRequested?.Invoke(this, EventArgs.Empty);
+
+    private void OnTranslateInputClick(object sender, RoutedEventArgs e) =>
+        TranslateInputRequested?.Invoke(this, EventArgs.Empty);
 
     private void OnInPlaceModeClick(object sender, RoutedEventArgs e)
     {

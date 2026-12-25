@@ -36,6 +36,8 @@ public sealed class AppCoordinator : IDisposable
     private CancellationTokenSource? _translationCts;
     private SettingsWindow? _openSettingsWindow;
     private SelectionWindow? _selectionWindow;
+    private InputTranslationWindow? _inputWindow;
+    private CancellationTokenSource? _inputCts;
     private bool _selectingRegion;
     private bool _disposed;
 
@@ -108,6 +110,7 @@ public sealed class AppCoordinator : IDisposable
         _floatingBar.TranslateWindowRequested += async (_, _) => await TranslateForegroundWindowAsync();
         _floatingBar.TranslateSpecificWindowRequested += async (_, hwnd) => await TranslateSpecificWindowAsync(hwnd);
         _floatingBar.TranslateRegionRequested += async (_, _) => await TranslateRegionAsync();
+        _floatingBar.TranslateInputRequested += (_, _) => OpenInputTranslation();
         _floatingBar.RetranslateRequested += async (_, _) => await RunPipelineAsync(null);
         _floatingBar.ModeSelected += (_, mode) => SwitchMode(mode);
         _floatingBar.OverlayVisibilityChanged += (_, visible) => SetOverlayVisibility(visible);
@@ -134,6 +137,7 @@ public sealed class AppCoordinator : IDisposable
 
         _tray.TranslateWindowRequested += async (_, _) => await TranslateForegroundWindowAsync();
         _tray.TranslateRegionRequested += async (_, _) => await TranslateRegionAsync();
+        _tray.TranslateInputRequested += (_, _) => OpenInputTranslation();
         _tray.ToggleModeRequested += (_, _) => ToggleMode();
         _tray.ToggleVisibilityRequested += (_, _) => SetOverlayVisibility(!_overlayVisible);
         _tray.ShowFloatingBarRequested += (_, _) => ShowFloatingBar();
@@ -186,6 +190,7 @@ public sealed class AppCoordinator : IDisposable
         if (hwnd == Win32Interop.GetHandle(_overlay)) return true;
         if (hwnd == Win32Interop.GetHandle(_openSettingsWindow)) return true;
         if (hwnd == Win32Interop.GetHandle(_selectionWindow)) return true;
+        if (hwnd == Win32Interop.GetHandle(_inputWindow)) return true;
         return false;
     }
 
@@ -201,6 +206,9 @@ public sealed class AppCoordinator : IDisposable
                 break;
             case HotkeyAction.TranslateSelection:
                 _ = TranslateSelectionAsync();
+                break;
+            case HotkeyAction.TranslateInput:
+                OpenInputTranslation();
                 break;
             case HotkeyAction.ToggleMode:
                 ToggleMode();
@@ -231,6 +239,7 @@ public sealed class AppCoordinator : IDisposable
             return;
         }
 
+        _inputWindow?.Close();
         _selectionWindow?.Close();
         var settings = _settings.DeepSeek.Clone();
         var window = _selectionWindow = new SelectionWindow(settings.TargetLanguage, _settings.Overlay);
@@ -302,6 +311,106 @@ public sealed class AppCoordinator : IDisposable
         return window.ShowTranslationAsync(translation);
     }
 
+    public void OpenInputTranslation()
+    {
+        if (_disposed || _openSettingsWindow is not null) return;
+        if (_inputWindow is { IsVisible: true } existing)
+        {
+            existing.FocusInput(selectAll: true);
+            return;
+        }
+
+        _selectionWindow?.Close();
+        var window = new InputTranslationWindow(_settings.DeepSeek.TargetLanguage, _settings.Overlay);
+        _inputWindow = window;
+        UpdateOverlayEscapeAvailability();
+
+        window.TranslateRequested += async (_, req) => await TranslateInputAsync(window, req);
+        window.SpeechRequested += async (_, req) => await SpeakInputAsync(window, req);
+        window.OpenSettingsRequested += (_, _) => OpenSettings();
+        window.Closed += (_, _) =>
+        {
+            if (_inputWindow == window) _inputWindow = null;
+            CancelInputTranslation();
+            UpdateOverlayEscapeAvailability();
+            var player = _providers.TtsPlaybackController;
+            if (player.Current.ActiveBlockId == window.SpeechId) player.Stop();
+        };
+
+        window.Show();
+    }
+
+    private async Task TranslateInputAsync(InputTranslationWindow window, InputTranslationRequest request)
+    {
+        if (_disposed || _inputWindow != window) return;
+
+        CancelInputTranslation();
+        using var cts = new CancellationTokenSource();
+        _inputCts = cts;
+        bool IsCurrent() => !_disposed && _inputWindow == window && ReferenceEquals(_inputCts, cts) && !cts.IsCancellationRequested;
+
+        window.ShowTranslating();
+        var settings = _settings.DeepSeek.Clone();
+        settings.TargetLanguage = request.TargetLanguage;
+        try
+        {
+            var translated = await _pipeline.TranslateSelectionAsync(request.Text, settings, cts.Token);
+            if (!IsCurrent()) return;
+            await window.ShowResultAsync(request.Text, translated, settings.TargetLanguage);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (!IsCurrent()) return;
+            var showSettings = ex.Message.Contains("API Key", StringComparison.OrdinalIgnoreCase)
+                || ex.Message.Contains("401", StringComparison.OrdinalIgnoreCase)
+                || ex.Message.Contains("未配置", StringComparison.OrdinalIgnoreCase);
+            window.ShowError(ex.Message, showSettingsAction: showSettings);
+        }
+        finally
+        {
+            if (ReferenceEquals(_inputCts, cts))
+            {
+                _inputCts = null;
+            }
+        }
+    }
+
+    private async Task SpeakInputAsync(InputTranslationWindow window, InputSpeechRequest request)
+    {
+        if (_disposed || _inputWindow != window) return;
+
+        var player = _providers.TtsPlaybackController;
+        var current = player.Current;
+        if (current.ActiveBlockId == window.SpeechId
+            && current.Status is TtsPlaybackStatus.Playing or TtsPlaybackStatus.Synthesizing
+            && current.ContentMode == request.ContentMode)
+        {
+            player.Stop();
+            return;
+        }
+
+        var paragraph = new DocumentBlock(window.SpeechId, DocumentBlockKind.Paragraph, default,
+            request.SourceText, null, default, default, 0, false, 0);
+        var block = new TranslatedBlock(paragraph, request.TranslatedText, false);
+        await SafeRunTtsAsync(() => player.SpeakSingleBlockAsync(block, request.ContentMode, _settings.DoubaoTts.Clone()));
+    }
+
+    private void CancelInputTranslation()
+    {
+        if (_inputCts is not { } cts) return;
+        _inputCts = null;
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
     private nint ResolveTargetWindowHandle()
     {
         var fg = Win32Interop.GetForegroundWindow();
@@ -360,6 +469,7 @@ public sealed class AppCoordinator : IDisposable
         _selectingRegion = true;
         UpdateOverlayEscapeAvailability();
         ConfigureFollow();
+        _inputWindow?.Close();
         _selectionWindow?.Close();
         CancelActiveTranslation();
         var restoreOnCancel = _overlay.IsVisible || _hiddenByTargetMinimize;
@@ -577,6 +687,7 @@ public sealed class AppCoordinator : IDisposable
 
     public void StopAndPauseTranslation()
     {
+        _inputWindow?.Close();
         _selectionWindow?.Close();
         var wasFollowing = _settings.Overlay.AutoFollowEnabled;
         _settings.Overlay.AutoFollowEnabled = false;
@@ -642,7 +753,8 @@ public sealed class AppCoordinator : IDisposable
             return;
         }
 
-        if (activeId is not null && activeId.StartsWith("selection-", StringComparison.Ordinal))
+        if (activeId is not null && (activeId.StartsWith("selection-", StringComparison.Ordinal)
+                                     || activeId.StartsWith("input-", StringComparison.Ordinal)))
         {
             return;
         }
@@ -651,7 +763,7 @@ public sealed class AppCoordinator : IDisposable
     }
 
     private void UpdateOverlayEscapeAvailability() =>
-        _overlay.SetGlobalEscapeEnabled(!_selectingRegion && _selectionWindow is null && _openSettingsWindow is null);
+        _overlay.SetGlobalEscapeEnabled(!_selectingRegion && _selectionWindow is null && _inputWindow is null && _openSettingsWindow is null);
 
     private void ConfigureFollow() =>
         _autoFollow.Configure(!_selectingRegion && _overlayVisible && _settings.Overlay.AutoFollowEnabled,
@@ -794,7 +906,9 @@ public sealed class AppCoordinator : IDisposable
             if (_disposed) return;
             _floatingBar.UpdateTtsSnapshot(snapshot);
             _overlay.HighlightTtsBlock(snapshot.ActiveBlockId);
-            _selectionWindow?.UpdateSpeech(_providers.TtsPlaybackController.Current);
+            var currentTts = _providers.TtsPlaybackController.Current;
+            _selectionWindow?.UpdateSpeech(currentTts);
+            _inputWindow?.UpdateSpeech(currentTts);
         });
     }
 
@@ -868,6 +982,7 @@ public sealed class AppCoordinator : IDisposable
 
         _openSettingsWindow = dialog;
         UpdateOverlayEscapeAvailability();
+        _inputWindow?.Close();
         _selectionWindow?.Close();
         // Let the shortcut editor receive combinations already registered by this instance.
         _hotkeys.UnregisterAll();
@@ -930,6 +1045,7 @@ public sealed class AppCoordinator : IDisposable
         }
 
         _disposed = true;
+        _inputWindow?.Close();
         _selectionWindow?.Close();
         _foregroundTracker.Stop();
         CancelActiveTranslation();

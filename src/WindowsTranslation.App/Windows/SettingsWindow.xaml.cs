@@ -131,6 +131,7 @@ public partial class SettingsWindow : Window
         HkTranslateWindowBox.Text = s.Hotkeys.TranslateWindow;
         HkTranslateRegionBox.Text = s.Hotkeys.TranslateRegion;
         HkTranslateSelectionBox.Text = s.Hotkeys.TranslateSelection;
+        HkTranslateInputBox.Text = s.Hotkeys.TranslateInput;
         SelectionShortcut.SetBinding(System.Windows.Controls.TextBox.TextProperty,
             new System.Windows.Data.Binding("Text")
             {
@@ -201,6 +202,7 @@ public partial class SettingsWindow : Window
         s.Hotkeys.TranslateWindow = HkTranslateWindowBox.Text.Trim();
         s.Hotkeys.TranslateRegion = HkTranslateRegionBox.Text.Trim();
         s.Hotkeys.TranslateSelection = HkTranslateSelectionBox.Text.Trim();
+        s.Hotkeys.TranslateInput = HkTranslateInputBox.Text.Trim();
         s.Hotkeys.ToggleMode = HkToggleModeBox.Text.Trim();
         s.Hotkeys.ToggleVisibility = HkToggleVisibilityBox.Text.Trim();
         s.Hotkeys.StopTts = HkStopTtsBox.Text.Trim();
@@ -532,9 +534,9 @@ public partial class SettingsWindow : Window
     private void OnPreset(object sender, RoutedEventArgs e)
     {
         var prefix = (string)((System.Windows.Controls.Button)sender).Tag;
-        var boxes = new[] { HkTranslateWindowBox, HkTranslateRegionBox, HkToggleModeBox, HkToggleVisibilityBox, HkStopTtsBox, HkTranslateSelectionBox };
+        var boxes = new[] { HkTranslateWindowBox, HkTranslateRegionBox, HkToggleModeBox, HkToggleVisibilityBox, HkStopTtsBox, HkTranslateSelectionBox, HkTranslateInputBox };
         for (var i = 0; i < boxes.Length; i++)
-            boxes[i].Text = prefix + (prefix == "Ctrl+" ? $"F{i + 6}" : "TRBHSG"[i].ToString());
+            boxes[i].Text = prefix + (prefix == "Ctrl+" ? $"F{i + 6}" : "TRBHSGI"[i].ToString());
         HotkeyValidationText.Text = string.Empty;
     }
 
@@ -544,6 +546,7 @@ public partial class SettingsWindow : Window
         HkTranslateWindowBox.Text = defaults.TranslateWindow;
         HkTranslateRegionBox.Text = defaults.TranslateRegion;
         HkTranslateSelectionBox.Text = defaults.TranslateSelection;
+        HkTranslateInputBox.Text = defaults.TranslateInput;
         HkToggleModeBox.Text = defaults.ToggleMode;
         HkToggleVisibilityBox.Text = defaults.ToggleVisibility;
         HkStopTtsBox.Text = defaults.StopTts;
@@ -570,6 +573,7 @@ public partial class SettingsWindow : Window
         Check("显示/隐藏覆盖层", HkToggleVisibilityBox);
         Check("停止朗读", HkStopTtsBox);
         Check("划词翻译", HkTranslateSelectionBox);
+        Check("输入翻译", HkTranslateInputBox);
 
         if (errors.Count > 0)
         {

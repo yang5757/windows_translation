@@ -357,6 +357,7 @@
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
 
                             <TextBlock Grid.Row="0" Grid.Column="0" Text="默认展示模式" VerticalAlignment="Center" Margin="0,5" />
@@ -424,6 +425,7 @@
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
 
                             <TextBlock Grid.Row="0" Grid.Column="0" Text="翻译当前窗口" VerticalAlignment="Center" Margin="0,5" />
@@ -449,6 +451,10 @@
                             <TextBlock Grid.Row="5" Text="划词翻译" VerticalAlignment="Center" Margin="0,5" />
                             <TextBox x:Name="HkTranslateSelectionBox" Grid.Row="5" Grid.Column="1" Height="30" Padding="8,4" Margin="0,4"
                                      AutomationProperties.Name="划词翻译快捷键" PreviewKeyDown="OnHotkeyBoxPreviewKeyDown" />
+
+                            <TextBlock Grid.Row="6" Text="输入翻译" VerticalAlignment="Center" Margin="0,5" />
+                            <TextBox x:Name="HkTranslateInputBox" Grid.Row="6" Grid.Column="1" Height="30" Padding="8,4" Margin="0,4"
+                                     AutomationProperties.Name="输入翻译快捷键" PreviewKeyDown="OnHotkeyBoxPreviewKeyDown" />
                         </Grid>
                         <TextBlock Foreground="#516784" FontSize="12" Margin="0,6,0,0" TextWrapping="Wrap"
                                    Text="在其他应用中选中文字，再按划词快捷键翻译。按退格键清空可停用。图片文字请用框选翻译。" />
