@@ -12,7 +12,7 @@
 
 ## 本地运行前提与测试数据来源
 - 运行环境：Windows 10 (19041+) / Windows 11，已安装 .NET 9 SDK。
-- 离线 OCR：NuGet `RapidOcrNet 1.0.2` 随构建部署 PP-OCRv5 det/cls 与 latin rec 模型至 `models/v5/`；中英双语识别模型（`ch_PP-OCRv5_rec_mobile.onnx` + `ppocrv5_dict.txt`）存放于 `%AppData%\WindowsTranslation\models\v5-ch`，可通过设置页一键从 ModelScope 下载（`.onnx` 文件不入 Git）。
+- 离线 OCR：NuGet `RapidOcrNet 4.2.0` 随构建部署 PP-OCRv5 det/cls 与 latin rec 模型至 `models/v5/`；中英双语识别模型（`ch_PP-OCRv5_rec_mobile.onnx` + `ppocrv5_dict.txt`）存放于 `%AppData%\WindowsTranslation\models\v5-ch`，可通过设置页一键从 ModelScope 下载（`.onnx` 文件不入 Git）。
 - 测试套件：`tests/WindowsTranslation.Tests/` 使用合成 PNG、HTTP Stub 与真实本地 RapidOCR/WinRT 引擎，不依赖外部网络或真实 API Key。
 
 ## 必须保持的行为和兼容范围

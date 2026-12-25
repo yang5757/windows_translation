@@ -140,3 +140,23 @@
 - `codex/performance-optimization` 从 `60e7ce0` 继续，总基线 `21385e4`。审计全仓库缓存上限与生命周期，补齐 `AppCoordinator.Dispose()` 对 `TranslationCache` 与 `OcrEngineFactory` 的释放，拆分并按重绘清理 `OverlayWindow` 原位/阅读器边框字典。代码与收官记录留在工作区，尚未提交。
 - 对照 `21385e4` 的 .NET 9 WPF Release 整机对比：空闲自动跟随 6s 进程 CPU `437.5 → 218.8 ms`（`-50.0%`）；10 轮连续翻译+搜索+朗读单轮中位 `820.1 → 296.6 ms`（`-63.8%`）、P95 `1076.0 → 701.9 ms`（`-34.8%`）、搜索中位 `239.4 → 1.2 ms`、CPU `3671.9 → 1937.5 ms`（`-47.2%`）、Gen2 `3 → 0`；12 轮反复开关与取消恢复句柄净变化 `-5`（无泄漏）。四组中英 PP-OCRv5 与拉丁模型 `--verify` 全通过。
 - Debug 与 Release 均 0 警告 0 错误，各 72/72 测试通过。完整收益、回退项与模拟/真实服务边界见 [第六阶段检查点](../checkpoints/stability-regression.md) 与 [审计](../audit/stability-regression.tsv)。下一步可提交收官改动并按需合并 `codex/performance-optimization` 至 `main` 或执行在线 API 实机验收。
+
+## input-translation · 2026-12-25 快捷输入翻译功能与暂停交接
+
+- **分支与基准提交**：`codex/performance-optimization`（领先远端 `origin/codex/performance-optimization` 6 个本地提交，未推送）：
+  - `93a5389` 第二阶段自动跟随与框选优化（`follow-perf`）
+  - `93e5c9a` 第三阶段翻译去重、首批前置与逐批刷新（`translation-perf`）
+  - `bea8eb0` 第四阶段 TTS 限量缓存、下一段预取与防卡顿预缓冲（`tts-perf`）
+  - `60e7ce0` 第五阶段阅读器懒加载、防抖原地搜索、O(1) 朗读高亮及覆盖层停朗读/全局 `Esc` 修复（`reader-perf`）
+  - `2cd41eb` 第六阶段整机稳定性审计修复与全计划 6/6 回归汇总（`stability-regression`）
+  - `5741b2a` 新增快捷输入翻译弹窗功能（`input-translation`）
+- **当前工作区状态**：所有产品代码、测试与 `README.md` 均已提交至 `5741b2a`；工作区仅保留本次 `/dev-reflect` 与 `/dev-handoff` 沉淀的 `.agents/` 文档改动（`.agents/memory/{lessons,decisions,project}.md`、`.agents/tasks/{active,handoff}.md`、`.agents/checkpoints/input-translation.md`），未自动提交。
+- **已验证状态**：
+  - `dotnet build` 与 `dotnet test`（Debug 与 Release）均 **0 警告 0 错误，72/72 通过**；Release 二进制 [WindowsTranslation.App.exe](../../src/WindowsTranslation.App/bin/Release/net9.0-windows10.0.19041.0/WindowsTranslation.App.exe) 已同步至 `5741b2a`，当前无运行中进程占用。
+  - `tools/OcrBenchmark -c Release -- 9 --verify` 与 `--latin --verify` 通过；对照 `21385e4` 整机长跑通过（见 [stability-regression](../checkpoints/stability-regression.md)）；`OVERLAY_ESC_VERIFY_OK` 与 `INPUT_TRANSLATION_VERIFY_OK` 均在 .NET 9 WPF Release 实测通过。
+- **尚未验证范围**：
+  - 真实 DeepSeek API Key 公网翻译与 429 限流、真实豆包 Seed TTS 3.0 物理声卡流式听感（含 240 ms 抖动预缓冲与 180 ms 尾排空实际听感）；
+  - 物理多屏混合 DPI 拖动框选与弹窗定位。
+- **下一步可直接执行的操作**：
+  1. 启动最新 Release 实测在线 API 闭环：`Ctrl+Alt+I` 输入翻译与朗读、`Esc` 关闭阅读器/原位覆盖层并停止朗读、豆包 TTS 3.0 连续流畅度；
+  2. 获授权后将 `.agents/` 复盘交接记录提交、推送 `codex/performance-optimization` 至远端，并按需合并至 `main`。

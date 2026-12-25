@@ -72,3 +72,9 @@
 
 - [x] 对照总基线运行空闲、自动跟随、连续翻译朗读、反复打开关闭及取消恢复。记录进程 CPU、私有内存与工作集、句柄、Gen2 次数、耗时中位数及第 95 百分位。详见 [第六阶段检查点](../checkpoints/stability-regression.md)。
 - [x] 检查缓存上限、任务退出和资源释放。复测四组 OCR、暗色断行和短句切换，区分模拟与真实服务结果，汇总各阶段收益、回退项及 Debug、Release 测试。
+
+## input-translation · 快捷输入翻译（已完成）
+
+- [x] 新增全局快捷键 `Ctrl+Alt+I`（可自定义/清空/预设/冲突校验，兼容旧配置）以及悬浮条与托盘入口。
+- [x] 新增 `InputTranslationWindow`，支持打开即聚焦、`Enter` 翻译、`Shift+Enter` 换行、即时切语种、美式音标、复制译文、独立朗读译文/原文及 `Esc`（含全局热键让位）关闭并停止对应翻译与朗读。
+- [x] Debug 与 Release 均 72/72 通过，完成 .NET 9 WPF Release 实测（`INPUT_TRANSLATION_VERIFY_OK`）。详见 [检查点](../checkpoints/input-translation.md)。
