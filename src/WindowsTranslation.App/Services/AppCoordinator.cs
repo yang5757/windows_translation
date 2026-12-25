@@ -36,6 +36,7 @@ public sealed class AppCoordinator : IDisposable
     private CancellationTokenSource? _translationCts;
     private SettingsWindow? _openSettingsWindow;
     private SelectionWindow? _selectionWindow;
+    private bool _selectingRegion;
     private bool _disposed;
 
     public AppCoordinator()
@@ -149,6 +150,7 @@ public sealed class AppCoordinator : IDisposable
 
     private void OnTrackExternalForegroundWindow(object? sender, EventArgs e)
     {
+        if (_selectingRegion) return;
         var fg = Win32Interop.GetForegroundWindow();
         if (fg == 0 || IsOwnWindow(fg))
         {
@@ -352,11 +354,14 @@ public sealed class AppCoordinator : IDisposable
 
     public async Task TranslateRegionAsync()
     {
+        if (_selectingRegion || _disposed) return;
+        _selectingRegion = true;
+        ConfigureFollow();
         _selectionWindow?.Close();
-        var wasOverlayVisible = _overlay.IsVisible;
-        if (wasOverlayVisible)
+        CancelActiveTranslation();
+        var restoreOnCancel = _overlay.IsVisible || _hiddenByTargetMinimize;
+        if (_overlay.IsVisible)
         {
-            CancelActiveTranslation();
             _overlay.Hide();
         }
 
@@ -370,13 +375,18 @@ public sealed class AppCoordinator : IDisposable
         catch (Exception ex)
         {
             _floatingBar.ShowTransientMessage($"打开框选工具失败：{ex.Message}", isError: true);
-            if (wasOverlayVisible && _overlayVisible) _overlay.Show();
-            return;
+            selectedRegion = null;
+        }
+        finally
+        {
+            _selectingRegion = false;
+            if (!_disposed) ConfigureFollow();
         }
 
+        if (_disposed) return;
         if (selectedRegion is null || selectedRegion.Value.IsEmpty)
         {
-            if (wasOverlayVisible && _overlayVisible)
+            if (restoreOnCancel && _overlayVisible && !_hiddenByTargetMinimize)
             {
                 _overlay.Show();
             }
@@ -557,7 +567,7 @@ public sealed class AppCoordinator : IDisposable
     }
 
     private void ConfigureFollow() =>
-        _autoFollow.Configure(_overlayVisible && _settings.Overlay.AutoFollowEnabled,
+        _autoFollow.Configure(!_selectingRegion && _overlayVisible && _settings.Overlay.AutoFollowEnabled,
             _settings.Overlay.AutoFollowDebounceMs);
 
     private void SetAutoFollow(bool enabled)
@@ -718,7 +728,7 @@ public sealed class AppCoordinator : IDisposable
 
         if (e.IsMinimized)
         {
-            if (_overlayVisible && _overlay.IsVisible)
+            if (_overlayVisible && (_overlay.IsVisible || _selectingRegion))
             {
                 _hiddenByTargetMinimize = true;
                 _overlay.Hide();
@@ -728,11 +738,16 @@ public sealed class AppCoordinator : IDisposable
         }
 
         _overlay.PositionOverPixelBounds(e.Bounds, e.Dpi, preserveReader: true);
+        if (_retryCapture is { } retry && retry.TargetWindowHandle == e.WindowHandle &&
+            retry.PixelWidth == e.Bounds.Width && retry.PixelHeight == e.Bounds.Height && retry.Dpi == e.Dpi)
+        {
+            _retryCapture = retry with { ScreenBounds = e.Bounds };
+        }
 
         if (_hiddenByTargetMinimize && _overlayVisible)
         {
             _hiddenByTargetMinimize = false;
-            _overlay.Show();
+            if (!_selectingRegion) _overlay.Show();
         }
     }
 

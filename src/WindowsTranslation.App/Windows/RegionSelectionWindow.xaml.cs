@@ -10,6 +10,8 @@ public partial class RegionSelectionWindow : Window
 {
     private System.Windows.Point _startPoint;
     private bool _isSelecting;
+    private System.Windows.Point? _pendingPoint;
+    private (int Width, int Height) _lastSize;
 
     public PixelRect? SelectedPixelRegion { get; private set; }
 
@@ -24,6 +26,7 @@ public partial class RegionSelectionWindow : Window
 
         Loaded += OnLoaded;
         LostMouseCapture += OnLostMouseCapture;
+        Closed += (_, _) => CancelPreview();
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -39,10 +42,11 @@ public partial class RegionSelectionWindow : Window
 
     private void OnLostMouseCapture(object sender, System.Windows.Input.MouseEventArgs e)
     {
-        if (_isSelecting)
-        {
-            _isSelecting = false;
-        }
+        if (!_isSelecting) return;
+        _isSelecting = false;
+        CancelPreview();
+        DimensionBadge.Visibility = Visibility.Collapsed;
+        SelectionHoleGeometry.Rect = default;
     }
 
     private void OnWindowKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
@@ -68,8 +72,8 @@ public partial class RegionSelectionWindow : Window
         _isSelecting = true;
         RootGrid.CaptureMouse();
 
-        SelectionBorder.Visibility = Visibility.Visible;
         DimensionBadge.Visibility = Visibility.Visible;
+        _lastSize = (-1, -1);
         UpdateSelectionVisual(_startPoint);
     }
 
@@ -80,7 +84,29 @@ public partial class RegionSelectionWindow : Window
             return;
         }
 
-        UpdateSelectionVisual(e.GetPosition(RootGrid));
+        QueueSelectionVisual(e.GetPosition(RootGrid));
+    }
+
+    // Keep only the latest pointer sample for the next frame. Never render continuously at rest.
+    private void QueueSelectionVisual(System.Windows.Point point)
+    {
+        if (_pendingPoint is null)
+            System.Windows.Media.CompositionTarget.Rendering += RenderPreview;
+        _pendingPoint = point;
+    }
+
+    private void RenderPreview(object? sender, EventArgs e)
+    {
+        if (_pendingPoint is not { } point) return;
+        CancelPreview();
+        UpdateSelectionVisual(point);
+    }
+
+    private void CancelPreview()
+    {
+        if (_pendingPoint is null) return;
+        System.Windows.Media.CompositionTarget.Rendering -= RenderPreview;
+        _pendingPoint = null;
     }
 
     private void OnMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
@@ -91,9 +117,10 @@ public partial class RegionSelectionWindow : Window
         }
 
         _isSelecting = false;
+        CancelPreview();
+        var endPoint = e.GetPosition(RootGrid);
         RootGrid.ReleaseMouseCapture();
 
-        var endPoint = e.GetPosition(RootGrid);
         var dipRect = BuildRect(_startPoint, endPoint);
         if (dipRect.Width < 12 || dipRect.Height < 12)
         {
@@ -121,21 +148,19 @@ public partial class RegionSelectionWindow : Window
         var dipRect = BuildRect(_startPoint, currentPoint);
         SelectionHoleGeometry.Rect = dipRect;
 
-        Canvas.SetLeft(SelectionBorder, dipRect.X);
-        Canvas.SetTop(SelectionBorder, dipRect.Y);
-        SelectionBorder.Width = dipRect.Width;
-        SelectionBorder.Height = dipRect.Height;
-
-        var topLeftPx = PointToScreen(new System.Windows.Point(dipRect.Left, dipRect.Top));
-        var bottomRightPx = PointToScreen(new System.Windows.Point(dipRect.Right, dipRect.Bottom));
-        var pxW = (int)Math.Round(Math.Abs(bottomRightPx.X - topLeftPx.X));
-        var pxH = (int)Math.Round(Math.Abs(bottomRightPx.Y - topLeftPx.Y));
-        DimensionText.Text = $"{pxW} × {pxH} px";
+        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
+        var width = (int)Math.Round(dipRect.Width * dpi.DpiScaleX);
+        var height = (int)Math.Round(dipRect.Height * dpi.DpiScaleY);
+        if (_lastSize != (width, height))
+        {
+            _lastSize = (width, height);
+            DimensionText.Text = $"{width} × {height} px";
+        }
 
         var badgeLeft = Math.Clamp(dipRect.Left, 8, Math.Max(8, ActualWidth - 130));
         var badgeTop = dipRect.Top >= 34 ? dipRect.Top - 30 : Math.Min(ActualHeight - 32, dipRect.Bottom + 6);
-        Canvas.SetLeft(DimensionBadge, badgeLeft);
-        Canvas.SetTop(DimensionBadge, badgeTop);
+        BadgePosition.X = badgeLeft;
+        BadgePosition.Y = badgeTop;
     }
 
     private static Rect BuildRect(System.Windows.Point p1, System.Windows.Point p2)

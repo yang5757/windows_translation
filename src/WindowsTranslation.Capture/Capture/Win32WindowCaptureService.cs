@@ -203,24 +203,7 @@ public sealed class Win32WindowCaptureService : IWindowCaptureService
 
         try
         {
-            SKBitmap? captured = TryPrintWindowBitmap(hwnd, info.Bounds.Width, info.Bounds.Height);
-            var printWindowBlack = captured is not null && ImageMetricsHelper.IsLikelyProtectedBlackFrame(captured);
-
-            if (captured is null || printWindowBlack)
-            {
-                var screenFallback = CaptureScreenRectBitmap(info.Bounds);
-                if (screenFallback is not null && !ImageMetricsHelper.IsLikelyProtectedBlackFrame(screenFallback))
-                {
-                    captured?.Dispose();
-                    captured = screenFallback;
-                    printWindowBlack = false;
-                }
-                else
-                {
-                    screenFallback?.Dispose();
-                }
-            }
-
+            using var captured = CaptureWindowBitmap(hwnd, info.Bounds, out var blackFrame);
             if (captured is null)
             {
                 if (info.IsElevated && !CurrentProcessElevated.Value)
@@ -228,56 +211,63 @@ public sealed class Win32WindowCaptureService : IWindowCaptureService
                     return CaptureResult.Fail(
                         CaptureFailureReason.AccessDeniedElevated,
                         $"目标窗口“{info.Title}”以管理员权限运行，当前进程无权捕获，请以管理员身份运行本程序。",
-                        hwnd,
-                        info.Title);
+                        hwnd, info.Title);
                 }
 
-                return CaptureResult.Fail(
-                    CaptureFailureReason.UnexpectedError,
-                    $"无法捕获目标窗口“{info.Title}”的画面。",
-                    hwnd,
-                    info.Title);
+                return blackFrame
+                    ? CaptureResult.Fail(CaptureFailureReason.DrmOrProtectedBlackFrame,
+                        $"目标窗口“{info.Title}”返回纯黑画面，可能启用了 DRM 版权保护或硬件受保护内容。", hwnd, info.Title)
+                    : CaptureResult.Fail(CaptureFailureReason.UnexpectedError,
+                        $"无法捕获目标窗口“{info.Title}”的画面。", hwnd, info.Title);
             }
 
-            using (captured)
-            {
-                if (printWindowBlack || ImageMetricsHelper.IsLikelyProtectedBlackFrame(captured))
-                {
-                    if (info.IsElevated && !CurrentProcessElevated.Value)
-                    {
-                        return CaptureResult.Fail(
-                            CaptureFailureReason.AccessDeniedElevated,
-                            $"目标窗口“{info.Title}”以管理员权限运行，当前进程无权捕获，请以管理员身份运行本程序。",
-                            hwnd,
-                            info.Title);
-                    }
-
-                    return CaptureResult.Fail(
-                        CaptureFailureReason.DrmOrProtectedBlackFrame,
-                        $"目标窗口“{info.Title}”返回纯黑画面，可能启用了 DRM 版权保护或硬件受保护内容。",
-                        hwnd,
-                        info.Title);
-                }
-
-                var pngBytes = ImageMetricsHelper.EncodePng(captured);
-                var visualHash = ImageMetricsHelper.ComputeVisualHash(captured);
-
-                return new CaptureResult(
-                    Success: true,
-                    PngBytes: pngBytes,
-                    PixelWidth: captured.Width,
-                    PixelHeight: captured.Height,
-                    ScreenBounds: info.Bounds,
-                    Dpi: info.Dpi,
-                    TargetWindowHandle: hwnd,
-                    TargetWindowTitle: info.Title,
-                    VisualHash: visualHash);
-            }
+            return new CaptureResult(
+                Success: true,
+                PngBytes: ImageMetricsHelper.EncodePng(captured),
+                PixelWidth: captured.Width,
+                PixelHeight: captured.Height,
+                ScreenBounds: info.Bounds,
+                Dpi: info.Dpi,
+                TargetWindowHandle: hwnd,
+                TargetWindowTitle: info.Title,
+                VisualHash: ImageMetricsHelper.ComputeVisualHash(captured));
         }
         catch (Exception ex)
         {
             return CaptureResult.Fail(CaptureFailureReason.UnexpectedError, $"窗口捕获异常：{ex.Message}", hwnd, info.Title);
         }
+    }
+
+    public Task<ulong?> ProbeVisualHashAsync(nint handle, CancellationToken ct = default) =>
+        Task.Run<ulong?>(() =>
+        {
+            if (handle == 0 || !Win32CaptureInterop.IsWindowVisible(handle) || Win32CaptureInterop.IsIconic(handle)
+                || !Win32CaptureInterop.GetWindowRect(handle, out var rect))
+                return null;
+
+            var bounds = rect.ToPixelRect();
+            if (bounds.Width < 2 || bounds.Height < 2) return null;
+            using var bitmap = CaptureWindowBitmap(handle, bounds, out _);
+            ct.ThrowIfCancellationRequested();
+            return bitmap is null ? null : ImageMetricsHelper.ComputeVisualHash(bitmap);
+        }, ct);
+
+    private static SKBitmap? CaptureWindowBitmap(nint hwnd, PixelRect bounds, out bool blackFrame)
+    {
+        blackFrame = false;
+        var bitmap = TryPrintWindowBitmap(hwnd, bounds.Width, bounds.Height);
+        if (bitmap is not null)
+        {
+            if (!ImageMetricsHelper.IsLikelyProtectedBlackFrame(bitmap)) return bitmap;
+            bitmap.Dispose();
+            blackFrame = true;
+        }
+
+        bitmap = CaptureScreenRectBitmap(bounds);
+        if (bitmap is null || !ImageMetricsHelper.IsLikelyProtectedBlackFrame(bitmap)) return bitmap;
+        bitmap.Dispose();
+        blackFrame = true;
+        return null;
     }
 
     private static SKBitmap? TryPrintWindowBitmap(nint hwnd, int width, int height)

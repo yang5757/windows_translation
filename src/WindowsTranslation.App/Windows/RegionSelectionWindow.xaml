@@ -17,29 +17,24 @@
           MouseRightButtonDown="OnMouseRightButtonDown">
         <Path x:Name="DimOverlayPath" Fill="#70000000" IsHitTestVisible="False">
             <Path.Data>
-                <CombinedGeometry GeometryCombineMode="Exclude">
-                    <CombinedGeometry.Geometry1>
-                        <RectangleGeometry x:Name="FullScreenGeometry" />
-                    </CombinedGeometry.Geometry1>
-                    <CombinedGeometry.Geometry2>
-                        <RectangleGeometry x:Name="SelectionHoleGeometry" Rect="0,0,0,0" />
-                    </CombinedGeometry.Geometry2>
-                </CombinedGeometry>
+                <GeometryGroup FillRule="EvenOdd">
+                    <RectangleGeometry x:Name="FullScreenGeometry" />
+                    <RectangleGeometry x:Name="SelectionHoleGeometry" Rect="0,0,0,0" />
+                </GeometryGroup>
             </Path.Data>
         </Path>
 
         <Canvas x:Name="OverlayCanvas" IsHitTestVisible="False">
-            <Border x:Name="SelectionBorder"
-                    BorderBrush="#3B82F6"
-                    BorderThickness="2"
-                    Background="Transparent"
-                    Visibility="Collapsed" />
+            <Path Data="{Binding ElementName=SelectionHoleGeometry}" Stroke="#3B82F6" StrokeThickness="2" />
 
             <Border x:Name="DimensionBadge"
                     Background="#E6111827"
                     CornerRadius="6"
                     Padding="8,4"
                     Visibility="Collapsed">
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="BadgePosition" />
+                </Border.RenderTransform>
                 <TextBlock x:Name="DimensionText"
                            Foreground="White"
                            FontFamily="Microsoft YaHei UI"

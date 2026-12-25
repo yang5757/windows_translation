@@ -43,6 +43,32 @@ public sealed class CaptureOcrLayoutTests
     }
 
     [Fact]
+    public void ScreenshotPng_PreservesEveryPixelIncludingOddRowWidths()
+    {
+        using var original = new SKBitmap(257, 53, SKColorType.Bgra8888, SKAlphaType.Opaque);
+        for (int y = 0; y < original.Height; y++)
+        for (int x = 0; x < original.Width; x++)
+            original.SetPixel(x, y, new SKColor((byte)x, (byte)(y * 5), (byte)(x + y)));
+
+        using var decoded = SKBitmap.Decode(ImageMetricsHelper.EncodePng(original));
+        Assert.Equal(original.Pixels, decoded.Pixels);
+    }
+
+    [Fact]
+    public void VisualHash_DetectsSmallChangeBetweenCoarseSamplePoints()
+    {
+        using var image = new SKBitmap(1280, 720);
+        using var canvas = new SKCanvas(image);
+        canvas.Clear(SKColors.White);
+        var before = ImageMetricsHelper.ComputeVisualHash(image);
+        using var paint = new SKPaint { Color = SKColors.Black };
+        canvas.DrawRect(31, 24, 9, 12, paint);
+        var after = ImageMetricsHelper.ComputeVisualHash(image);
+        Assert.NotEqual(before, after);
+        Assert.Equal(after, ImageMetricsHelper.ComputeVisualHash(ImageMetricsHelper.EncodePng(image)));
+    }
+
+    [Fact]
     public void ImageMetricsHelper_ProtectedBlackFrameDetection_DistinguishesBlackFromDarkTheme()
     {
         using var pureBlack = new SKBitmap(200, 120);
@@ -79,6 +105,10 @@ public sealed class CaptureOcrLayoutTests
         Assert.Equal(CaptureFailureReason.WindowNotFound, invalidWindow.FailureReason);
 
         Assert.Null(service.GetWindowInfo(0));
+        Assert.Null(await service.ProbeVisualHashAsync(0));
+        Assert.Null(await service.ProbeVisualHashAsync((nint)0x7FFFFFF));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            service.ProbeVisualHashAsync(0, new CancellationToken(canceled: true)));
 
         var windows = service.EnumerateVisibleWindows();
         if (windows.Count > 0)

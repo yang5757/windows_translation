@@ -4,14 +4,13 @@ namespace WindowsTranslation.Capture.Capture;
 
 public static class ImageMetricsHelper
 {
-    private const int HashGridWidth = 32;
-    private const int HashGridHeight = 24;
-
     public static byte[] EncodePng(SKBitmap bitmap)
     {
         ArgumentNullException.ThrowIfNull(bitmap);
-        using var image = SKImage.FromBitmap(bitmap);
-        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        // The screenshot is an in-memory OCR input. Favor low latency over minimum PNG size.
+        using var pixels = bitmap.PeekPixels();
+        using var data = pixels.Encode(new SKPngEncoderOptions(SKPngEncoderFilterFlags.None, 3))
+            ?? throw new InvalidOperationException("无法编码截图。");
         return data.ToArray();
     }
 
@@ -26,43 +25,31 @@ public static class ImageMetricsHelper
         return bitmap is null ? 0 : ComputeVisualHash(bitmap);
     }
 
-    /// <summary>
-    /// Computes a deterministic 64-bit perceptual difference hash (dHash) combined with
-    /// coarse average luminance so both structural changes and solid brightness shifts
-    /// produce distinct non-zero hashes.
-    /// </summary>
+    // Four-pixel spacing catches small text changes that a 32x24 thumbnail can miss.
+    // Read the native BGRA rows directly, ignoring GDI alpha and the lowest color bits.
     public static ulong ComputeVisualHash(SKBitmap bitmap)
     {
         ArgumentNullException.ThrowIfNull(bitmap);
-        if (bitmap.Width <= 0 || bitmap.Height <= 0)
-        {
-            return 0;
-        }
+        if (bitmap.Width <= 0 || bitmap.Height <= 0) return 0;
 
-        var info = new SKImageInfo(HashGridWidth, HashGridHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
-        using var resized = new SKBitmap(info);
-        using (var canvas = new SKCanvas(resized))
-        using (var paint = new SKPaint { IsAntialias = true })
-        using (var img = SKImage.FromBitmap(bitmap))
-        {
-            canvas.DrawImage(img, new SKRect(0, 0, HashGridWidth, HashGridHeight), new SKSamplingOptions(SKFilterMode.Linear), paint);
-        }
-
-        // 64-bit FNV-1a over a 32x24 quantized luminance grid: deterministic, fast,
-        // resilient to 1-2 LSB subpixel noise, and sensitive to text/scroll/layout changes.
         const ulong fnvOffset = 14695981039346656037UL;
         const ulong fnvPrime = 1099511628211UL;
-        var hash = fnvOffset;
-
-        for (var y = 0; y < HashGridHeight; y++)
+        var width = bitmap.Width;
+        var height = bitmap.Height;
+        var stride = bitmap.RowBytes;
+        var hash = (fnvOffset ^ (uint)width) * fnvPrime;
+        hash = (hash ^ (uint)height) * fnvPrime;
+        var bgra = bitmap.ColorType == SKColorType.Bgra8888;
+        ReadOnlySpan<byte> pixels = bitmap.GetPixelSpan();
+        for (var y = 0; y < height; y += 4)
         {
-            for (var x = 0; x < HashGridWidth; x++)
+            for (var x = 0; x < width; x += 4)
             {
-                var c = resized.GetPixel(x, y);
-                var luma = (299 * c.Red + 587 * c.Green + 114 * c.Blue) / 1000;
-                var quantized = (byte)(luma >> 2);
-                hash ^= quantized;
-                hash *= fnvPrime;
+                var offset = y * stride + x * 4;
+                var rgb = bgra
+                    ? (uint)(pixels[offset] | pixels[offset + 1] << 8 | pixels[offset + 2] << 16)
+                    : (uint)bitmap.GetPixel(x, y);
+                hash = (hash ^ (rgb & 0x00FCFCFCu)) * fnvPrime;
             }
         }
 

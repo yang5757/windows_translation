@@ -77,6 +77,8 @@ public sealed class CorePipelineTests
         public WindowInfo? GetForegroundWindowInfo(nint excludeHandle = 0) => null;
         public WindowInfo? GetWindowInfo(nint handle) => null;
         public Task<CaptureResult> CaptureAsync(CaptureRequest request, CancellationToken ct = default) => Task.FromResult(result);
+        public Task<ulong?> ProbeVisualHashAsync(nint handle, CancellationToken ct = default) =>
+            Task.FromResult<ulong?>(result.Success ? result.VisualHash : null);
     }
 
     private sealed class StubOcrFactory(OcrResult result) : IOcrEngineFactory
@@ -96,7 +98,12 @@ public sealed class CorePipelineTests
 
     private sealed class StubLayoutAnalyzer(LayoutDocument doc) : ILayoutAnalyzer
     {
-        public LayoutDocument Analyze(byte[] pngBytes, int width, int height, OcrResult ocrResult) => doc;
+        public int Calls { get; private set; }
+        public LayoutDocument Analyze(byte[] pngBytes, int width, int height, OcrResult ocrResult)
+        {
+            Calls++;
+            return doc;
+        }
     }
 
     private sealed class StubTranslator(bool omitLast = false, bool fail = false) : ITranslationProvider
@@ -117,6 +124,44 @@ public sealed class CorePipelineTests
 
         public Task<ProviderTestResult> TestConnectionAsync(DeepSeekSettings settings, CancellationToken ct = default) =>
             Task.FromResult(new ProviderTestResult(true, "OK", TimeSpan.FromMilliseconds(1)));
+    }
+
+    [Fact]
+    public async Task SameWindowFrame_ReusesAnalysisOnlyForIdenticalImageAndOcrSettings()
+    {
+        var capture = new CaptureResult(true, [1, 2], 200, 100, new PixelRect(0, 0, 200, 100),
+            DpiScale.Identity, 123, "Test", 42);
+        var block = new DocumentBlock("a", DocumentBlockKind.Paragraph, new PixelRect(5, 5, 60, 22),
+            "Hello", null, ColorRgb.White, ColorRgb.Black, 14, false, 0);
+        var analyzer = new StubLayoutAnalyzer(new LayoutDocument([block], 200, 100, ColorRgb.White, ColorRgb.Black, false, false));
+        var pipeline = new TranslationPipeline(new StubCaptureService(capture),
+            new StubOcrFactory(new OcrResult([], OcrEngineKind.WinRtOcr, TimeSpan.Zero)),
+            analyzer, new StubTranslator(), new InMemoryCache());
+        var settings = new AppSettings();
+        settings.Ocr.PreferredEngine = OcrEngineKind.WinRtOcr;
+        var first = await pipeline.TranslateCapturedImageAsync(capture, settings);
+        var moved = capture with { PngBytes = [1, 2], ScreenBounds = new PixelRect(30, 20, 200, 100) };
+        var second = await pipeline.TranslateCapturedImageAsync(moved, settings, forceTranslation: true);
+        GC.KeepAlive(first);
+        Assert.Equal(1, analyzer.Calls);
+        Assert.Equal(moved.ScreenBounds, second.Capture.ScreenBounds);
+        Assert.Equal(1, second.ApiCalls);
+
+        // The visual hash deliberately collides across all following frames.
+        var changed = moved with { PngBytes = [1, 3] };
+        await pipeline.TranslateCapturedImageAsync(changed, settings);
+        Assert.Equal(2, analyzer.Calls);
+        var other = changed with { TargetWindowHandle = 456 };
+        await pipeline.TranslateCapturedImageAsync(other, settings);
+        Assert.Equal(3, analyzer.Calls);
+        var scaled = other with { Dpi = new DpiScale(1.5, 1.5) };
+        await pipeline.TranslateCapturedImageAsync(scaled, settings);
+        Assert.Equal(4, analyzer.Calls);
+        settings.Ocr.WinRtLanguageTag = "ja-JP";
+        await pipeline.TranslateCapturedImageAsync(scaled, settings);
+        Assert.Equal(5, analyzer.Calls);
+        await pipeline.TranslateCapturedImageAsync(scaled with { PixelWidth = 201 }, settings);
+        Assert.Equal(6, analyzer.Calls);
     }
 
     [Fact]

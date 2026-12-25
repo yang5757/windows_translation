@@ -10,6 +10,8 @@ public interface IWindowCaptureService
     WindowInfo? GetForegroundWindowInfo(nint excludeHandle = 0);
     WindowInfo? GetWindowInfo(nint handle);
     Task<CaptureResult> CaptureAsync(CaptureRequest request, CancellationToken ct = default);
+    // Returns null for an unavailable frame. A probe never supplies image data for translation.
+    Task<ulong?> ProbeVisualHashAsync(nint handle, CancellationToken ct = default);
 }
 
 public interface IOcrEngine

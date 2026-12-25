@@ -14,6 +14,7 @@ public sealed record TargetWindowGeometryEventArgs(
 
 public sealed class WindowAutoFollowService : IDisposable
 {
+    private const int ActivePollMs = 250;
     private readonly IWindowCaptureService _captureService;
     private readonly DispatcherTimer _geometryTimer;
     private readonly DispatcherTimer _contentPollTimer;
@@ -24,10 +25,11 @@ public sealed class WindowAutoFollowService : IDisposable
     private ulong _lastVisualHash;
     private bool _autoRetranslateEnabled;
     private int _debounceMs = 600;
-    private DateTimeOffset _lastChangeDetectedAt = DateTimeOffset.MinValue;
-    private bool _pendingRetranslate;
+    private DpiScale _lastDpi;
+    private int _unchangedProbes;
+    private bool _confirmChange;
+    private CancellationTokenSource? _probe;
     private bool _isBusy;
-    private bool _isProbing;
     private bool _disposed;
 
     public event EventHandler<TargetWindowGeometryEventArgs>? TargetGeometryChanged;
@@ -45,10 +47,7 @@ public sealed class WindowAutoFollowService : IDisposable
         };
         _geometryTimer.Tick += OnGeometryTick;
 
-        _contentPollTimer = new DispatcherTimer(DispatcherPriority.Background)
-        {
-            Interval = TimeSpan.FromMilliseconds(350)
-        };
+        _contentPollTimer = new DispatcherTimer(DispatcherPriority.Background);
         _contentPollTimer.Tick += OnContentPollTick;
     }
 
@@ -57,15 +56,7 @@ public sealed class WindowAutoFollowService : IDisposable
         _autoRetranslateEnabled = autoRetranslateEnabled;
         _debounceMs = Math.Clamp(debounceMs, 250, 5000);
 
-        if (_trackedHandle != 0 && _autoRetranslateEnabled)
-        {
-            _contentPollTimer.Start();
-        }
-        else
-        {
-            _contentPollTimer.Stop();
-            _pendingRetranslate = false;
-        }
+        ResetPolling();
     }
 
     public void StartTracking(nint windowHandle, PixelRect initialBounds, ulong initialVisualHash)
@@ -74,7 +65,6 @@ public sealed class WindowAutoFollowService : IDisposable
         _lastBounds = initialBounds;
         _lastMinimized = false;
         _lastVisualHash = initialVisualHash;
-        _pendingRetranslate = false;
 
         if (_trackedHandle == 0)
         {
@@ -82,30 +72,44 @@ public sealed class WindowAutoFollowService : IDisposable
             return;
         }
 
+        _lastDpi = Win32Interop.GetWindowDpiScale(windowHandle);
         _geometryTimer.Start();
-        if (_autoRetranslateEnabled)
-        {
-            _contentPollTimer.Start();
-        }
+        ResetPolling();
     }
 
     public void UpdateVisualHash(ulong visualHash)
     {
         _lastVisualHash = visualHash;
-        _pendingRetranslate = false;
+        ResetPolling();
     }
 
     public void SetBusy(bool busy)
     {
         _isBusy = busy;
+        ResetPolling();
     }
 
     public void StopTracking()
     {
         _trackedHandle = 0;
-        _pendingRetranslate = false;
         _geometryTimer.Stop();
+        ResetPolling();
+    }
+
+    private void ResetPolling()
+    {
+        _probe?.Cancel();
+        _unchangedProbes = 0;
+        _confirmChange = false;
+        ScheduleProbe(ActivePollMs);
+    }
+
+    private void ScheduleProbe(int delayMs)
+    {
         _contentPollTimer.Stop();
+        if (_disposed || !_autoRetranslateEnabled || _trackedHandle == 0 || _isBusy || _lastMinimized) return;
+        _contentPollTimer.Interval = TimeSpan.FromMilliseconds(delayMs);
+        _contentPollTimer.Start();
     }
 
     private void OnGeometryTick(object? sender, EventArgs e)
@@ -131,6 +135,7 @@ public sealed class WindowAutoFollowService : IDisposable
             if (!_lastMinimized)
             {
                 _lastMinimized = true;
+                ResetPolling();
                 TargetGeometryChanged?.Invoke(
                     this,
                     new TargetWindowGeometryEventArgs(_trackedHandle, _lastBounds, DpiScale.Identity, true, false));
@@ -143,64 +148,68 @@ public sealed class WindowAutoFollowService : IDisposable
         {
             var currentBounds = nativeRect.ToPixelRect();
             var dpi = Win32Interop.GetWindowDpiScale(_trackedHandle);
-            if (_lastMinimized || currentBounds != _lastBounds)
+            if (_lastMinimized || currentBounds != _lastBounds || dpi != _lastDpi)
             {
+                var dpiChanged = dpi != _lastDpi;
+                _lastDpi = dpi;
                 _lastMinimized = false;
                 _lastBounds = currentBounds;
+                if (dpiChanged) _lastVisualHash = 0;
+                ResetPolling();
                 TargetGeometryChanged?.Invoke(
                     this,
                     new TargetWindowGeometryEventArgs(_trackedHandle, currentBounds, dpi, false, false));
-
-                if (_autoRetranslateEnabled)
-                {
-                    _pendingRetranslate = true;
-                    _lastChangeDetectedAt = DateTimeOffset.UtcNow;
-                }
             }
         }
     }
 
     private async void OnContentPollTick(object? sender, EventArgs e)
     {
-        if (_disposed || !_autoRetranslateEnabled || _trackedHandle == 0 || _isBusy || _isProbing || _lastMinimized)
-        {
-            return;
-        }
-
-        if (_pendingRetranslate)
-        {
-            var elapsed = (DateTimeOffset.UtcNow - _lastChangeDetectedAt).TotalMilliseconds;
-            if (elapsed >= _debounceMs)
-            {
-                _pendingRetranslate = false;
-                ContentChangedDebounced?.Invoke(this, _trackedHandle);
-            }
-
-            return;
-        }
-
-        _isProbing = true;
-        var handle = _trackedHandle;
+        // One shot: the next interval starts when this probe finishes.
+        _contentPollTimer.Stop();
+        using var probe = new CancellationTokenSource();
+        _probe = probe;
+        ulong? hash;
         try
         {
-            var probe = await _captureService.CaptureAsync(
-                new CaptureRequest(CaptureMode.WholeWindow, handle));
-            if (_disposed || !_autoRetranslateEnabled || handle != _trackedHandle || _isBusy) return;
-
-            if (probe.Success && probe.VisualHash != 0 && probe.VisualHash != _lastVisualHash)
-            {
-                _pendingRetranslate = true;
-                _lastChangeDetectedAt = DateTimeOffset.UtcNow;
-            }
+            hash = await _captureService.ProbeVisualHashAsync(_trackedHandle, probe.Token);
+        }
+        catch (OperationCanceledException) when (probe.IsCancellationRequested)
+        {
+            return;
         }
         catch
         {
-            // Ignore transient capture probe errors during background polling.
+            // A transient PrintWindow failure must not remove the current translation.
+            hash = null;
         }
         finally
         {
-            _isProbing = false;
+            if (ReferenceEquals(_probe, probe)) _probe = null;
         }
+
+        if (probe.IsCancellationRequested) return;
+
+        if (hash is null or 0 || hash == _lastVisualHash)
+        {
+            _confirmChange = false;
+            _unchangedProbes = Math.Min(8, _unchangedProbes + 1);
+            ScheduleProbe(_unchangedProbes switch { < 4 => ActivePollMs, < 8 => 500, _ => 800 });
+            return;
+        }
+
+        _unchangedProbes = 0;
+        // Recheck after debounce so transient changes can settle back to the translated frame.
+        if (!_confirmChange)
+        {
+            _confirmChange = true;
+            ScheduleProbe(_debounceMs);
+            return;
+        }
+
+        _confirmChange = false;
+        ScheduleProbe(ActivePollMs);
+        ContentChangedDebounced?.Invoke(this, _trackedHandle);
     }
 
     public void Dispose()

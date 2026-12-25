@@ -11,6 +11,8 @@ public sealed class TranslationPipeline
     private readonly ILayoutAnalyzer _layoutAnalyzer;
     private readonly ITranslationProvider _translationProvider;
     private readonly ITranslationCache _cache;
+    private sealed record LastFrame(WeakReference<TranslatedDocument> Document, OcrSettings Ocr);
+    private volatile LastFrame? _lastFrame;
 
     public TranslationPipeline(
         IWindowCaptureService captureService,
@@ -56,10 +58,19 @@ public sealed class TranslationPipeline
         settings.Normalize();
 
         progress?.Report(new PipelineProgress(PipelineStage.Recognizing, "正在执行 OCR 文字识别..."));
-        var ocrEngine = _ocrFactory.GetEngine(settings.Ocr);
-        var (ocrResult, layout) = await _layoutAnalyzer.RecognizeAndAnalyzeAsync(ocrEngine, capture,
-            () => progress?.Report(new PipelineProgress(PipelineStage.AnalyzingLayout, "正在分析版面与段落层级...")),
-            ct).ConfigureAwait(false);
+        var layout = FindPreviousLayout(capture, settings.Ocr);
+        string? ocrWarning = null;
+        var reusable = true;
+        if (layout is null)
+        {
+            var ocrEngine = _ocrFactory.GetEngine(settings.Ocr);
+            var analysis = await _layoutAnalyzer.RecognizeAndAnalyzeAsync(ocrEngine, capture,
+                () => progress?.Report(new PipelineProgress(PipelineStage.AnalyzingLayout, "正在分析版面与段落层级...")),
+                ct).ConfigureAwait(false);
+            layout = analysis.Layout;
+            ocrWarning = analysis.Ocr.Warning;
+            reusable = ocrWarning is null && analysis.Ocr.EngineUsed == settings.Ocr.PreferredEngine;
+        }
         ct.ThrowIfCancellationRequested();
 
         var translatableBlocks = layout.Blocks.Where(b => b.IsTranslatable).ToList();
@@ -97,9 +108,9 @@ public sealed class TranslationPipeline
 
         var apiCalls = 0;
         var warnings = new ConcurrentBag<string>();
-        if (!string.IsNullOrWhiteSpace(ocrResult.Warning))
+        if (!string.IsNullOrWhiteSpace(ocrWarning))
         {
-            warnings.Add(ocrResult.Warning);
+            warnings.Add(ocrWarning);
         }
 
         if (uncachedItems.Count > 0)
@@ -205,8 +216,29 @@ public sealed class TranslationPipeline
             cacheHits,
             apiCalls,
             warningText);
+        // The UI owns the document. Reuse must not keep screenshots alive after it is closed.
+        _lastFrame = reusable && capture.TargetWindowHandle != 0 && totalTranslatable > 0
+            ? new LastFrame(new WeakReference<TranslatedDocument>(document), settings.Ocr.Clone())
+            : null;
         progress?.Report(document.Completion);
         return document;
+    }
+
+    private LayoutDocument? FindPreviousLayout(CaptureResult capture, OcrSettings settings)
+    {
+        var last = _lastFrame;
+        if (last is null || !last.Document.TryGetTarget(out var document)) return null;
+        var previous = document.Capture;
+        // The sampled hash is only a fast rejection. Compare every encoded byte before skipping OCR.
+        return previous.TargetWindowHandle == capture.TargetWindowHandle
+            && previous.PixelWidth == capture.PixelWidth && previous.PixelHeight == capture.PixelHeight
+            && previous.Dpi == capture.Dpi && previous.VisualHash == capture.VisualHash
+            && last.Ocr.PreferredEngine == settings.PreferredEngine
+            && last.Ocr.FallbackToWinRt == settings.FallbackToWinRt
+            && last.Ocr.WinRtLanguageTag == settings.WinRtLanguageTag
+            && last.Ocr.CustomModelDirectory == settings.CustomModelDirectory
+            && capture.PngBytes.Length > 0 && previous.PngBytes.AsSpan().SequenceEqual(capture.PngBytes)
+            ? document.Layout : null;
     }
 
     public async Task<string> TranslateSelectionAsync(string text, DeepSeekSettings settings, CancellationToken ct = default)
