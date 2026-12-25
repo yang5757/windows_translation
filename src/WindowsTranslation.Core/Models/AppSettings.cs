@@ -7,7 +7,7 @@ public sealed class DeepSeekSettings
     public string Model { get; set; } = "deepseek-chat";
     public string TargetLanguage { get; set; } = "简体中文";
     public string CustomPrompt { get; set; } = string.Empty;
-    public int MaxConcurrency { get; set; } = 3;
+    public int MaxConcurrency { get; set; } = 4;
     public int MaxBatchChars { get; set; } = 1800;
     public int TimeoutSeconds { get; set; } = 45;
 

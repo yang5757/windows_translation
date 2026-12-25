@@ -439,13 +439,61 @@ public sealed class AppCoordinator : IDisposable
                 singleBlock != null ? "正在重译所选段落..." : retry is null ? "正在捕获画面..." : "正在重新翻译上次截图..."), isRunning: true);
 
             var settings = _settings.Clone();
+            var displayedPartial = false;
+            var pipelineCompleted = false;
+
+            void ShowInitialDocument(TranslatedDocument doc)
+            {
+                _overlayVisible = true;
+                _hiddenByTargetMinimize = false;
+                if (!isAutoFollow && retry is null && _settings.Overlay.AutoSuggestBilingualReader)
+                {
+                    _currentMode = doc.Layout.RecommendBilingualReader
+                        ? OverlayRenderMode.BilingualReader
+                        : OverlayRenderMode.InPlaceOverlay;
+                }
+
+                _overlay.DisplayDocument(doc, _currentMode, _settings.Overlay, preserveView: isAutoFollow);
+            }
+
+            void PublishPartial(TranslatedDocument partial)
+            {
+                if (cts.IsCancellationRequested) return;
+                _overlay.Dispatcher.BeginInvoke(() =>
+                {
+                    if (!IsCurrent() || pipelineCompleted) return;
+                    _currentDocument = partial;
+                    _retryCapture = partial.Capture;
+                    if (!displayedPartial)
+                    {
+                        ShowInitialDocument(partial);
+                        if (partial.Capture.TargetWindowHandle != 0)
+                        {
+                            _autoFollow.StartTracking(partial.Capture.TargetWindowHandle, partial.Capture.ScreenBounds, partial.Capture.VisualHash);
+                        }
+                        else
+                        {
+                            _autoFollow.StopTracking();
+                        }
+
+                        displayedPartial = true;
+                        SyncBar();
+                    }
+                    else
+                    {
+                        _overlay.UpdatePartialDocument(partial);
+                    }
+                });
+            }
+
             TranslatedDocument document;
             if (singleBlock != null)
                 document = await _pipeline.RetranslateBlockAsync(_currentDocument!, singleBlock, settings.DeepSeek, cts.Token);
             else if (retry != null)
-                document = await _pipeline.TranslateCapturedImageAsync(retry, settings, progress, cts.Token, forceTranslation: true);
+                document = await _pipeline.TranslateCapturedImageAsync(retry, settings, progress, cts.Token, forceTranslation: true, PublishPartial);
             else
-                document = await _pipeline.ExecuteAsync(request!, settings, progress, cts.Token);
+                document = await _pipeline.ExecuteAsync(request!, settings, progress, cts.Token, PublishPartial);
+            pipelineCompleted = true;
             if (!IsCurrent()) return;
 
             var result = document.Completion;
@@ -463,16 +511,15 @@ public sealed class AppCoordinator : IDisposable
                 _overlay.UpdateBlockTranslation(document);
                 return;
             }
-            _overlayVisible = true;
-            _hiddenByTargetMinimize = false;
-            if (!isAutoFollow && retry is null && _settings.Overlay.AutoSuggestBilingualReader)
-            {
-                _currentMode = document.Layout.RecommendBilingualReader
-                    ? OverlayRenderMode.BilingualReader
-                    : OverlayRenderMode.InPlaceOverlay;
-            }
 
-            _overlay.DisplayDocument(document, _currentMode, _settings.Overlay, preserveView: isAutoFollow);
+            if (displayedPartial)
+            {
+                _overlay.UpdatePartialDocument(document);
+            }
+            else
+            {
+                ShowInitialDocument(document);
+            }
             var capture = document.Capture;
             if (capture.TargetWindowHandle != 0)
             {
@@ -511,6 +558,12 @@ public sealed class AppCoordinator : IDisposable
         _translationCts = null;
         _autoFollow.SetBusy(false);
         cts.Cancel();
+        if (_currentDocument is { IsPartial: true } partialDoc)
+        {
+            _currentDocument = partialDoc.FinalizeCancelledPartial();
+            _overlay.UpdatePartialDocument(_currentDocument);
+        }
+
         _floatingBar.UpdatePipelineStatus(null, isRunning: false, canRetranslate: _retryCapture != null);
     }
 

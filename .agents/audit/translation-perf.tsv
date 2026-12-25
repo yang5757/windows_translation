@@ -1,0 +1,4 @@
+timestamp	task	phase	decision	reason	evidence	result
+2026-12-25T06:13:52.139116+00:00	translation-perf	baseline	使用真实 DeepSeekTranslationProvider、FileBackedTranslationCache 与模拟延迟建立 4 场景及分批并发扫描基线	分离本地序列化与网络生成成本，避免凭感觉调整分批和并发	93a5389，5 轮中位：重复段落 24 项 1524 字 404.7ms，长文 24 段 442.8ms，6 段命中缓存仍需 444.4ms，并发划词发 2 次 HTTP	确认主要等待来自重复项发送、整页等待全部批次完成以及未前置首批
+2026-12-25T06:13:52.198176+00:00	translation-perf	verification	文档内按缓存键去重回填、并发划词单飞隔离取消、多批首批前置与默认并发 4、逐批刷新 OverlayWindow	缩短首批可见时间并消除重复调用，同时不增加短文请求数且保持滚动位置和取消安全	Debug/Release 62/62 通过，WPF 实测滚动 140.0 保持与原位 3->14 块，基准重复项 24->8 (-46.5%)、长文首批 442.8->200.8ms、部分缓存首批 444.4->0.1ms、并发划词 2->1 请求	通过；真实 DeepSeek 公网 TTFT 与 429 波动尚未在线实测
+2026-12-25T06:22:11.078366+00:00	translation-perf	review-fix	修复逐批取消半成品收敛、待译块右键菜单、并发划词未观察异常与首批几何跟随，合并重复显示逻辑	避免中途隐藏/切语种残留翻译中状态或复制空译文，消除无等待方异常泄漏	Debug/Release 64/64 通过；WPF Release 实测待译菜单无复制译文、取消收敛清除翻译中前缀、滚动 140.0 保持	全部 4 项评审发现已闭环，工作区待授权提交

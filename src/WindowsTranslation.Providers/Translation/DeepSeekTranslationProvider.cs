@@ -195,7 +195,12 @@ public sealed class DeepSeekTranslationProvider : ITranslationProvider
         }
     }
 
-    private static HttpClient CreateDefaultHttpClient() => new()
+    private static HttpClient CreateDefaultHttpClient() => new(new SocketsHttpHandler
+    {
+        AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+        MaxConnectionsPerServer = 8
+    })
     {
         Timeout = Timeout.InfiniteTimeSpan
     };

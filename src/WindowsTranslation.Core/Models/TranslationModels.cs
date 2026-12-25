@@ -22,6 +22,7 @@ public sealed record TranslatedBlock(
     string? ErrorMessage = null)
 {
     public bool IsSkipped { get; init; }
+    public bool IsPending { get; init; }
 }
 
 public sealed record TranslatedDocument(
@@ -34,11 +35,20 @@ public sealed record TranslatedDocument(
     int ApiCalls,
     string? Warning = null)
 {
+    public bool IsPartial { get; init; }
+
     public PipelineProgress Completion
     {
         get
         {
             var total = Blocks.Count(b => b.Source.IsTranslatable);
+            var pending = Blocks.Count(b => b.IsPending);
+            if (IsPartial)
+            {
+                var done = Math.Max(0, total - pending);
+                return new PipelineProgress(PipelineStage.Translating, $"翻译进度 {done}/{total}", done, total);
+            }
+
             var skipped = Blocks.Count(b => b.IsSkipped);
             var failed = Blocks.Count(b => b.ErrorMessage != null);
             var translated = total - skipped - failed;
@@ -54,6 +64,24 @@ public sealed record TranslatedDocument(
             var detail = Warning ?? Blocks.FirstOrDefault(b => b.ErrorMessage != null)?.ErrorMessage;
             return new PipelineProgress(stage, string.IsNullOrWhiteSpace(detail) ? message : $"{message}。{detail}", total, total);
         }
+    }
+
+    public TranslatedDocument FinalizeCancelledPartial()
+    {
+        if (!IsPartial && !Blocks.Any(b => b.IsPending))
+        {
+            return this;
+        }
+
+        var finalized = Blocks.Select(b => b.IsPending
+            ? new TranslatedBlock(b.Source, string.Empty, false, "翻译已取消")
+            : b).ToList();
+        return this with
+        {
+            Blocks = finalized,
+            IsPartial = false,
+            Warning = Warning ?? "部分段落因取消未完成翻译"
+        };
     }
 }
 

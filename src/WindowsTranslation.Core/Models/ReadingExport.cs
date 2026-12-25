@@ -9,7 +9,11 @@ public static class ReadingExport
         {
             if (!block.Source.IsTranslatable) continue;
             var source = block.Source.SourceText;
-            var translation = block.ErrorMessage != null ? "［本段翻译失败］" : block.TranslatedText;
+            var translation = block.ErrorMessage != null
+                ? "［本段翻译失败］"
+                : block.IsPending
+                    ? "［翻译中］"
+                    : block.TranslatedText;
             var heading = markdown && block.Source.Kind == DocumentBlockKind.Heading ? "## " : "";
             if (block.IsSkipped || source == translation)
                 paragraphs.Add(heading + source);

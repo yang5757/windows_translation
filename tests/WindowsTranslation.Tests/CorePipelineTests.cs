@@ -352,4 +352,307 @@ public sealed class CorePipelineTests
         Assert.False(TranslationPipeline.ShouldSkipTranslation("为什么 ChatGPT 4 社会总生产力纹丝不动？", "English"));
         Assert.True(TranslationPipeline.ShouldSkipTranslation("Settings", "English"));
     }
+
+    private sealed class CapturingTranslator(
+        Func<IReadOnlyList<TranslationBatchItem>, DeepSeekSettings, CancellationToken, Task<TranslationBatchResult>> handler)
+        : ITranslationProvider
+    {
+        public int CallCount { get; private set; }
+        public List<IReadOnlyList<TranslationBatchItem>> ReceivedBatches { get; } = [];
+
+        public Task<TranslationBatchResult> TranslateBatchAsync(
+            IReadOnlyList<TranslationBatchItem> items,
+            DeepSeekSettings settings,
+            CancellationToken ct = default)
+        {
+            lock (ReceivedBatches)
+            {
+                CallCount++;
+                ReceivedBatches.Add(items.ToList());
+            }
+
+            return handler(items, settings, ct);
+        }
+
+        public Task<ProviderTestResult> TestConnectionAsync(DeepSeekSettings settings, CancellationToken ct = default) =>
+            Task.FromResult(new ProviderTestResult(true, "OK", TimeSpan.FromMilliseconds(1)));
+    }
+
+    [Fact]
+    public async Task DuplicateBlocks_MergedIntoSingleItem_BackfilledInOriginalOrder_AndForcedBypassesCache()
+    {
+        var provider = new CapturingTranslator((items, _, _) =>
+            Task.FromResult(new TranslationBatchResult(items.ToDictionary(i => i.BlockId, i => $"ZH:{i.SourceText.Trim()}"))));
+        var pipeline = CreatePipeline(provider, "Reply now", "Share link", "Reply now", "  Reply now  ", "Share link");
+        var settings = new AppSettings();
+
+        var first = await pipeline.ExecuteAsync(new CaptureRequest(CaptureMode.WholeWindow, 123), settings);
+        Assert.Equal(1, provider.CallCount);
+        Assert.Equal(2, provider.ReceivedBatches[0].Count);
+        Assert.Equal(["0", "1"], provider.ReceivedBatches[0].Select(i => i.BlockId).ToArray());
+        Assert.Equal(["0", "1", "2", "3", "4"], first.Blocks.Select(b => b.Source.Id).ToArray());
+        Assert.Equal("ZH:Reply now", first.Blocks[0].TranslatedText);
+        Assert.Equal("ZH:Share link", first.Blocks[1].TranslatedText);
+        Assert.Equal("ZH:Reply now", first.Blocks[2].TranslatedText);
+        Assert.Equal("ZH:Reply now", first.Blocks[3].TranslatedText);
+        Assert.Equal("ZH:Share link", first.Blocks[4].TranslatedText);
+
+        var forced = await pipeline.TranslateCapturedImageAsync(first.Capture, settings, forceTranslation: true);
+        Assert.Equal(2, provider.CallCount);
+        Assert.Equal(0, forced.CacheHits);
+        Assert.Equal(2, provider.ReceivedBatches[1].Count);
+        Assert.All(forced.Blocks, b => Assert.Null(b.ErrorMessage));
+    }
+
+    [Fact]
+    public async Task DuplicateBlocks_ProviderFailurePropagatesToAllMatchingIds()
+    {
+        var provider = new CapturingTranslator((_, _, _) => throw new InvalidOperationException("HTTP 500"));
+        var pipeline = CreatePipeline(provider, "Alpha text", "Alpha text");
+        var doc = await pipeline.ExecuteAsync(new CaptureRequest(CaptureMode.WholeWindow, 123), new AppSettings());
+
+        Assert.Equal(1, provider.CallCount);
+        Assert.Equal(PipelineStage.Failed, doc.Completion.Stage);
+        Assert.All(doc.Blocks, b => Assert.Equal("HTTP 500", b.ErrorMessage));
+    }
+
+    [Fact]
+    public async Task ProgressivePartialDocuments_StreamBatchesInOrder_AndSupportPartialFailureRetry()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failBatch2 = true;
+        var provider = new CapturingTranslator(async (items, _, ct) =>
+        {
+            if (items[0].BlockId != "0")
+            {
+                await gate.Task.WaitAsync(ct);
+                if (failBatch2) throw new InvalidOperationException("batch-2 failed");
+            }
+
+            return new TranslationBatchResult(items.ToDictionary(i => i.BlockId, i => $"ZH:{i.BlockId}"));
+        });
+
+        var p0 = new string('A', 220);
+        var p1 = new string('B', 220);
+        var p2 = new string('C', 220);
+        var p3 = new string('D', 220);
+        var pipeline = CreatePipeline(provider, p0, p1, p2, p3);
+        var settings = new AppSettings();
+        settings.DeepSeek.MaxBatchChars = 500;
+        settings.DeepSeek.MaxConcurrency = 2;
+
+        var partials = new List<TranslatedDocument>();
+        var firstPartialArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runTask = pipeline.ExecuteAsync(
+            new CaptureRequest(CaptureMode.WholeWindow, 123),
+            settings,
+            onPartialDocument: partial =>
+            {
+                partials.Add(partial);
+                firstPartialArrived.TrySetResult();
+            });
+
+        await firstPartialArrived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Single(partials);
+        Assert.True(partials[0].IsPartial);
+        Assert.Equal(PipelineStage.Translating, partials[0].Completion.Stage);
+        Assert.Equal("ZH:0", partials[0].Blocks[0].TranslatedText);
+        Assert.False(partials[0].Blocks[0].IsPending);
+        Assert.True(partials[0].Blocks[^1].IsPending);
+
+        gate.TrySetResult();
+        var finalDoc = await runTask;
+        Assert.False(finalDoc.IsPartial);
+        Assert.Equal(PipelineStage.Partial, finalDoc.Completion.Stage);
+        Assert.Equal(["0", "1", "2", "3"], finalDoc.Blocks.Select(b => b.Source.Id).ToArray());
+        Assert.Equal("ZH:0", finalDoc.Blocks[0].TranslatedText);
+        Assert.Equal("batch-2 failed", finalDoc.Blocks[^1].ErrorMessage);
+
+        failBatch2 = false;
+        var retried = await pipeline.RetranslateBlockAsync(finalDoc, finalDoc.Blocks[^1], settings.DeepSeek);
+        Assert.Null(retried.Blocks[^1].ErrorMessage);
+        Assert.Equal("ZH:3", retried.Blocks[^1].TranslatedText);
+    }
+
+    [Fact]
+    public async Task ProgressivePartialDocuments_EmitImmediatelyForCacheHits_AndStopOnCancellation()
+    {
+        var secondBatchGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new CapturingTranslator(async (items, _, ct) =>
+        {
+            await secondBatchGate.Task.WaitAsync(ct);
+            return new TranslationBatchResult(items.ToDictionary(i => i.BlockId, i => $"ZH:{i.SourceText}"));
+        });
+
+        var capture = new CaptureResult(true, [1], 800, 600, new PixelRect(0, 0, 800, 600), DpiScale.Identity, 123, "Test", 42);
+        var blocks = new List<DocumentBlock>
+        {
+            new("0", DocumentBlockKind.Paragraph, new PixelRect(0, 0, 600, 28), "Cached intro line", null, ColorRgb.Black, ColorRgb.White, 16, false, 0),
+            new("1", DocumentBlockKind.Paragraph, new PixelRect(0, 30, 600, 28), "Uncached second line", null, ColorRgb.Black, ColorRgb.White, 16, false, 1)
+        };
+        var cache = new InMemoryCache();
+        var settings = new AppSettings();
+        cache.Set(ITranslationCache.BuildKey("Cached intro line", settings.DeepSeek.TargetLanguage, settings.DeepSeek.Model, settings.DeepSeek.CustomPrompt), "缓存译文");
+        var pipeline = new TranslationPipeline(
+            new StubCaptureService(capture),
+            new StubOcrFactory(new OcrResult([], OcrEngineKind.WinRtOcr, TimeSpan.Zero)),
+            new StubLayoutAnalyzer(new LayoutDocument(blocks, 800, 600, ColorRgb.Black, ColorRgb.White, true, false)),
+            provider,
+            cache);
+
+        using var cts = new CancellationTokenSource();
+        var partials = new List<TranslatedDocument>();
+        var firstCachePartial = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var task = pipeline.ExecuteAsync(
+            new CaptureRequest(CaptureMode.WholeWindow, 123),
+            settings,
+            ct: cts.Token,
+            onPartialDocument: partial =>
+            {
+                partials.Add(partial);
+                firstCachePartial.TrySetResult();
+            });
+
+        await firstCachePartial.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Single(partials);
+        Assert.Equal("缓存译文", partials[0].Blocks[0].TranslatedText);
+        Assert.True(partials[0].Blocks[1].IsPending);
+
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+        Assert.Single(partials);
+    }
+
+    [Fact]
+    public async Task Selection_ConcurrentIdenticalConfig_SharesInFlightRequest_AndIsolatesCancellation()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new CapturingTranslator(async (items, settings, ct) =>
+        {
+            started.TrySetResult();
+            await gate.Task.WaitAsync(ct);
+            return new TranslationBatchResult(items.ToDictionary(i => i.BlockId, i => $"{settings.TargetLanguage}:{i.SourceText}"));
+        });
+        var pipeline = CreatePipeline(provider);
+        var settingsA = new DeepSeekSettings { TargetLanguage = "简体中文", Model = "deepseek-chat", ApiKey = "k1" };
+        var settingsB = new DeepSeekSettings { TargetLanguage = "简体中文", Model = "deepseek-chat", ApiKey = "k1" };
+        var settingsDifferentLang = new DeepSeekSettings { TargetLanguage = "English", Model = "deepseek-chat", ApiKey = "k1" };
+
+        using var cts1 = new CancellationTokenSource();
+        var req1 = pipeline.TranslateSelectionAsync("Hello world", settingsA, cts1.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var req2 = pipeline.TranslateSelectionAsync(" Hello world ", settingsB);
+        var req3 = pipeline.TranslateSelectionAsync("Hello world", settingsDifferentLang);
+
+        cts1.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => req1);
+
+        gate.TrySetResult();
+        Assert.Equal("简体中文:Hello world", await req2);
+        Assert.Equal("English:Hello world", await req3);
+        Assert.Equal(2, provider.CallCount);
+    }
+
+    [Fact]
+    public void BuildBatches_FrontLoadsFirstBatchWithoutDroppingOversizedFirstItem()
+    {
+        var items = Enumerable.Range(0, 6)
+            .Select(i => new TranslationBatchItem($"b-{i}", new string('x', 250), DocumentBlockKind.Paragraph))
+            .ToList();
+
+        var batches = TranslationPipeline.BuildBatches(items, maxBatchChars: 1000, firstBatchMaxChars: 450);
+        Assert.Single(batches[0]);
+        Assert.Equal(4, batches[1].Count);
+        Assert.Single(batches[2]);
+        Assert.Equal(items.Select(i => i.BlockId), batches.SelectMany(b => b).Select(i => i.BlockId));
+
+        var oversized = new List<TranslationBatchItem>
+        {
+            new("big", new string('y', 700), DocumentBlockKind.Paragraph),
+            new("small", new string('z', 200), DocumentBlockKind.Paragraph)
+        };
+        var oversizedBatches = TranslationPipeline.BuildBatches(oversized, maxBatchChars: 1000, firstBatchMaxChars: 450);
+        Assert.Equal(2, oversizedBatches.Count);
+        Assert.Equal("big", Assert.Single(oversizedBatches[0]).BlockId);
+    }
+
+    [Fact]
+    public async Task CancelledPartialDocument_FinalizesPendingBlocks_AndAllowsSingleBlockRetry()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new CapturingTranslator(async (items, _, ct) =>
+        {
+            if (items[0].BlockId != "0") await gate.Task.WaitAsync(ct);
+            return new TranslationBatchResult(items.ToDictionary(i => i.BlockId, i => $"ZH:{i.BlockId}"));
+        });
+
+        var pipeline = CreatePipeline(provider, new string('A', 220), new string('B', 220), new string('C', 220));
+        var settings = new AppSettings();
+        settings.DeepSeek.MaxBatchChars = 500;
+
+        TranslatedDocument? partial = null;
+        var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cts = new CancellationTokenSource();
+        var runTask = pipeline.ExecuteAsync(
+            new CaptureRequest(CaptureMode.WholeWindow, 123),
+            settings,
+            ct: cts.Token,
+            onPartialDocument: doc =>
+            {
+                partial = doc;
+                arrived.TrySetResult();
+            });
+
+        await arrived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
+
+        Assert.NotNull(partial);
+        var finalized = partial!.FinalizeCancelledPartial();
+        Assert.False(finalized.IsPartial);
+        Assert.Equal(PipelineStage.Partial, finalized.Completion.Stage);
+        Assert.All(finalized.Blocks, b => Assert.False(b.IsPending));
+        Assert.Equal("ZH:0", finalized.Blocks[0].TranslatedText);
+        Assert.Equal("翻译已取消", finalized.Blocks[^1].ErrorMessage);
+
+        gate.TrySetResult();
+        var retried = await pipeline.RetranslateBlockAsync(finalized, finalized.Blocks[^1], settings.DeepSeek);
+        Assert.False(retried.IsPartial);
+        Assert.Null(retried.Blocks[^1].ErrorMessage);
+        Assert.Equal("ZH:2", retried.Blocks[^1].TranslatedText);
+    }
+
+    [Fact]
+    public async Task Selection_AllWaitersCancelBeforeProviderFault_AllowsCleanRetry()
+    {
+        var faultGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempt = 0;
+        var provider = new CapturingTranslator(async (items, _, _) =>
+        {
+            if (Interlocked.Increment(ref attempt) == 1)
+            {
+                started.TrySetResult();
+                await faultGate.Task;
+                throw new InvalidOperationException("transient network error");
+            }
+
+            return new TranslationBatchResult(items.ToDictionary(i => i.BlockId, i => $"ZH:{i.SourceText}"));
+        });
+
+        var pipeline = CreatePipeline(provider);
+        var settings = new DeepSeekSettings { ApiKey = "k1" };
+
+        using var cts = new CancellationTokenSource();
+        var first = pipeline.TranslateSelectionAsync("Retry me", settings, cts.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+
+        faultGate.TrySetResult();
+        await Task.Delay(30);
+        Assert.Equal("ZH:Retry me", await pipeline.TranslateSelectionAsync("Retry me", settings));
+        Assert.Equal(2, provider.CallCount);
+    }
 }

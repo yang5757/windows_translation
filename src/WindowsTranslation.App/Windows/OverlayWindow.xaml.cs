@@ -118,6 +118,17 @@ public partial class OverlayWindow : Window
         RenderCurrentMode();
     }
 
+    public void UpdatePartialDocument(TranslatedDocument document)
+    {
+        var scrollOffset = ReaderScrollViewer.VerticalOffset;
+        _document = document;
+        RenderCurrentMode();
+        if (_mode == OverlayRenderMode.BilingualReader)
+        {
+            ReaderScrollViewer.ScrollToVerticalOffset(scrollOffset);
+        }
+    }
+
     public void ClearDocument()
     {
         RememberReadingPosition();
@@ -544,8 +555,9 @@ public partial class OverlayWindow : Window
             b.Source.Kind is DocumentBlockKind.Heading or DocumentBlockKind.Paragraph or DocumentBlockKind.ListItem);
         var visibleTranslatableCount = orderedBlocks.Count(b =>
             b.Source.IsTranslatable && !ShouldSkipReaderNoise(b.Source, hasProseContent));
-        ReaderStatsText.Text =
-            $"共 {visibleTranslatableCount} 段 · {_document.TargetLanguage} · 缓存 {_document.CacheHits} · API {_document.ApiCalls}";
+        ReaderStatsText.Text = _document.IsPartial
+            ? $"翻译中 · 共 {visibleTranslatableCount} 段 · {_document.TargetLanguage} · 缓存 {_document.CacheHits} · API {_document.ApiCalls}"
+            : $"共 {visibleTranslatableCount} 段 · {_document.TargetLanguage} · 缓存 {_document.CacheHits} · API {_document.ApiCalls}";
 
         if (!string.IsNullOrWhiteSpace(_document.Warning))
         {
@@ -593,7 +605,8 @@ public partial class OverlayWindow : Window
 
             var translated = block.TranslatedText;
 
-            var showSource = _overlaySettings.ReaderLayout != ReaderLayout.TranslationOnly || block.IsSkipped || block.ErrorMessage != null;
+            var showSource = _overlaySettings.ReaderLayout != ReaderLayout.TranslationOnly
+                || block.IsSkipped || block.IsPending || block.ErrorMessage != null;
             if (!string.IsNullOrEmpty(query)
                 && !(showSource && block.Source.SourceText.Contains(query, StringComparison.OrdinalIgnoreCase))
                 && !translated.Contains(query, StringComparison.OrdinalIgnoreCase))
@@ -734,10 +747,27 @@ public partial class OverlayWindow : Window
         };
 
         UIElement bodyContent;
-        var hasTranslation = !block.IsSkipped && !string.IsNullOrWhiteSpace(translatedText);
+        var hasTranslation = !block.IsSkipped && !block.IsPending && !string.IsNullOrWhiteSpace(translatedText);
         if (_overlaySettings.ReaderLayout != ReaderLayout.TranslationOnly || !hasTranslation) HighlightMatches(sourceTb);
         if (hasTranslation) HighlightMatches(translatedTb);
-        if (!hasTranslation)
+        if (block.IsPending)
+        {
+            var pendingTb = new TextBlock
+            {
+                Text = "正在翻译...",
+                Foreground = sourceBrush,
+                Opacity = 0.6,
+                FontFamily = fontFamily,
+                FontSize = Math.Max(12, translatedSize * 0.85),
+                FontStyle = FontStyles.Italic,
+                Margin = new Thickness(0, 4, 0, 0)
+            };
+            var stack = new StackPanel();
+            stack.Children.Add(sourceTb);
+            stack.Children.Add(pendingTb);
+            bodyContent = stack;
+        }
+        else if (!hasTranslation)
         {
             bodyContent = sourceTb;
         }
@@ -981,7 +1011,7 @@ public partial class OverlayWindow : Window
             Environment.NewLine + Environment.NewLine,
             _document.Blocks
                 .OrderBy(b => b.Source.ReadingOrder)
-                .Where(b => b.Source.IsTranslatable && b.ErrorMessage is null && !b.IsSkipped)
+                .Where(b => b.Source.IsTranslatable && b.ErrorMessage is null && !b.IsSkipped && !b.IsPending)
                 .Select(b => b.TranslatedText));
         if (string.IsNullOrWhiteSpace(all))
         {

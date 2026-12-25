@@ -195,7 +195,7 @@ public partial class OverlayWindow
             menu.Items.Add(item);
         }
         Add("复制原文", () => CopyToClipboardSafe(block.Source.SourceText, "已复制原文"));
-        if (!block.IsSkipped && block.ErrorMessage == null)
+        if (!block.IsSkipped && !block.IsPending && block.ErrorMessage == null)
             Add("复制译文", () => CopyToClipboardSafe(block.TranslatedText, "已复制译文"));
         Add("仅重译本段", () => RetranslateBlockRequested?.Invoke(this, block));
         Add("朗读本段", () => SpeakSingleBlockRequested?.Invoke(this, block));

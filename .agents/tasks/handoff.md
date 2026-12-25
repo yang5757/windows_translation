@@ -116,3 +116,9 @@
 - `codex/performance-optimization` 从 `d976342` 继续。App 调整框选渲染和跟随调度，Capture 分离探测与编码，Core 按完整截图和识别设置复用分析，测试覆盖漏检、缓存和像素一致性。代码及记录保留在工作区，尚未提交。
 - 原 Release 已更新并启动。两种配置各 56 项测试通过。[第二阶段检查点](../checkpoints/follow-perf.md) 包含数据、验证入口、延迟及 PNG 大小取舍。后续仍需在混合 DPI 多屏和用户实际拖动环境中确认手感。
 - [性能计划](active.md) 完成 2/6。下一步测量翻译首批可见时间和请求数，区分缓存命中、重复段落、长文及划词场景。
+
+## translation-perf · 2026-12-25 第三阶段完成
+
+- `codex/performance-optimization` 从 `93a5389`（第二阶段已单笔提交）继续。Core 在 `TranslationPipeline` 合并文档内重复段落并按原 ID 回填，并发同配置划词共享在途调用且隔离取消，支持多批首批前置与逐批回调，默认 `MaxConcurrency` 调整为 `4`；Providers 为默认 `HttpClient` 启用连接池与响应解压；App 在 `AppCoordinator` 与 `OverlayWindow` 接入逐批渲染并保持阅读器滚动位置与取消隔离。代码及记录留在工作区，尚未提交。
+- Debug 与 Release 均 0 警告 0 错误，各 64/64 测试通过，并完成 .NET 9 WPF Release 逐批渲染、待译右键菜单、取消收敛与滚动保持实测。对照数据、并发取舍与未验证项见 [第三阶段检查点](../checkpoints/translation-perf.md) 与 [审计](../audit/translation-perf.tsv)。
+- [性能计划](active.md) 完成 3/6。下一步进入第四阶段：测量 `NAudioTtsPlaybackController` 请求、首个音频块、实际开播与段间停顿基线，再评估下一段预取和限量音频缓存。
