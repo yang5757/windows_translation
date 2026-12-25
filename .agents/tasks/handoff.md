@@ -128,3 +128,9 @@
 - `codex/performance-optimization` 从 `93e5c9a`（第三阶段已单笔提交）继续。Core 新增 `TtsSegmentTiming` 与 `TtsCacheStats`；Providers 在 `NAudioTtsPlaybackController` 增加分段计时、16 MiB/64 条按参数区分的 LRU PCM 缓存与代际隔离的下一段预取、240 ms 流式抖动预缓冲，升级 `NAudioWaveOutSink` 为三缓冲（180 ms）+ 10 ms 排空轮询 + 可取消硬件尾缓冲防截断，并为 `DoubaoTtsV3Provider` 默认 `HttpClient` 启用连接池。代码及记录留在工作区，尚未提交。
 - Debug 与 Release 均 0 警告 0 错误，各 72/72 测试通过；3 轮模拟基准中段间停顿由 `186.1 ms` 降至 `0.1 ms`，4 段总时长由 `2537.9 ms` 降至 `1701.2 ms`，划词重播/重复弹窗请求减半且开播降至 `0.1 ms`。详见 [第四阶段检查点](../checkpoints/tts-perf.md) 与 [审计](../audit/tts-perf.tsv)。
 - [性能计划](active.md) 完成 4/6。下一步进入第五阶段：以 `OverlayWindow.OnReaderSearchChanged` 为入口测量长文开窗、连续搜索、滚动与朗读高亮耗时和分配，减少每次输入引起的全文重建。
+
+## reader-perf · 2026-12-25 第五阶段完成
+
+- `codex/performance-optimization` 从 `bea8eb0`（第四阶段已单笔提交）继续。App 在 `OverlayWindow` 将卡片悬停工具条与右键菜单改为懒加载并冻结共享画刷，`OnReaderSearchChanged` 接入 `120 ms` 防抖（清空与 `Enter`/`F3` 即时刷新）和原地过滤/局部内联高亮，`HighlightTtsBlock` 改为 O(1) 更新并复用冻结画刷；并修复关闭/隐藏阅读器或原位覆盖层时停止覆盖层朗读及无焦点/穿透下全局 `Esc` 关闭（与划词/框选/设置窗让位协作）；同步修复 `ProvidersTests` 中一条预取测试的 `Playing` 状态等待竞态。代码及记录留在工作区，尚未提交。
+- Debug 与 Release 均 0 警告 0 错误，各 72/72 测试通过；.NET 9 WPF Release 80 段 + 3 配图 5 轮中位：开窗 `82.04 → 33.77 ms`（分配 `-67.6%`）、10 步搜索 `448.75 → 21.33 ms`（分配 `-93.3%`）、清空搜索 `85.08 → 9.89 ms`、80 步朗读高亮 `6.43 → 0.74 ms`（分配 `-96.0%`），命中导航与配图恢复一致性通过。详见 [第五阶段检查点](../checkpoints/reader-perf.md) 与 [审计](../audit/reader-perf.tsv)。
+- [性能计划](active.md) 完成 5/6。下一步进入第六阶段（收官）：对照总基线 `21385e4` 运行整机空闲、自动跟随、连续翻译朗读、反复开关与取消恢复，复测四组 OCR、暗色断行与短句切换并汇总全计划收益与测试。

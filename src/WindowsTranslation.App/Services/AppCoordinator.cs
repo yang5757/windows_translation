@@ -234,12 +234,14 @@ public sealed class AppCoordinator : IDisposable
         _selectionWindow?.Close();
         var settings = _settings.DeepSeek.Clone();
         var window = _selectionWindow = new SelectionWindow(settings.TargetLanguage, _settings.Overlay);
+        UpdateOverlayEscapeAvailability();
         using var cts = new CancellationTokenSource();
         void Cancel(object? sender, EventArgs e) => cts.Cancel();
         window.Closed += Cancel;
         window.Closed += (_, _) =>
         {
             if (_selectionWindow == window) _selectionWindow = null;
+            UpdateOverlayEscapeAvailability();
             var player = _providers.TtsPlaybackController;
             if (player.Current.ActiveBlockId == window.SpeechId) player.Stop();
         };
@@ -356,6 +358,7 @@ public sealed class AppCoordinator : IDisposable
     {
         if (_selectingRegion || _disposed) return;
         _selectingRegion = true;
+        UpdateOverlayEscapeAvailability();
         ConfigureFollow();
         _selectionWindow?.Close();
         CancelActiveTranslation();
@@ -380,7 +383,11 @@ public sealed class AppCoordinator : IDisposable
         finally
         {
             _selectingRegion = false;
-            if (!_disposed) ConfigureFollow();
+            if (!_disposed)
+            {
+                ConfigureFollow();
+                UpdateOverlayEscapeAvailability();
+            }
         }
 
         if (_disposed) return;
@@ -404,6 +411,7 @@ public sealed class AppCoordinator : IDisposable
 
     private void ClearResult()
     {
+        StopOverlaySpeech();
         _currentDocument = null;
         _overlayVisible = false;
         _hiddenByTargetMinimize = false;
@@ -612,12 +620,38 @@ public sealed class AppCoordinator : IDisposable
         else
         {
             CancelActiveTranslation();
+            StopOverlaySpeech();
             _overlay.Hide();
         }
 
         ConfigureFollow();
         SyncBar();
     }
+
+    private void StopOverlaySpeech()
+    {
+        var player = _providers.TtsPlaybackController;
+        if (player.Current.Status == TtsPlaybackStatus.Idle)
+        {
+            return;
+        }
+
+        var activeId = player.Current.ActiveBlockId;
+        if (_selectionWindow is not null && string.Equals(activeId, _selectionWindow.SpeechId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (activeId is not null && activeId.StartsWith("selection-", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        player.Stop();
+    }
+
+    private void UpdateOverlayEscapeAvailability() =>
+        _overlay.SetGlobalEscapeEnabled(!_selectingRegion && _selectionWindow is null && _openSettingsWindow is null);
 
     private void ConfigureFollow() =>
         _autoFollow.Configure(!_selectingRegion && _overlayVisible && _settings.Overlay.AutoFollowEnabled,
@@ -773,6 +807,7 @@ public sealed class AppCoordinator : IDisposable
 
         if (e.IsClosed)
         {
+            StopOverlaySpeech();
             _overlay.Hide();
             _overlayVisible = false;
             SyncBar();
@@ -832,6 +867,7 @@ public sealed class AppCoordinator : IDisposable
             _capture.OcrEngineFactory);
 
         _openSettingsWindow = dialog;
+        UpdateOverlayEscapeAvailability();
         _selectionWindow?.Close();
         // Let the shortcut editor receive combinations already registered by this instance.
         _hotkeys.UnregisterAll();
@@ -863,6 +899,7 @@ public sealed class AppCoordinator : IDisposable
             _openSettingsWindow = null;
             if (!_disposed)
             {
+                UpdateOverlayEscapeAvailability();
                 var warnings = _hotkeys.ApplySettings(_settings.Hotkeys);
                 if (warnings.Count > 0)
                     _floatingBar.ShowTransientMessage($"快捷键提示：{string.Join("；", warnings)}", isError: true);

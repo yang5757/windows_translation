@@ -3,7 +3,10 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Threading;
+using WindowsTranslation.App.Helpers;
+using WindowsTranslation.App.Interop;
 using WindowsTranslation.Core.Models;
 using Brushes = System.Windows.Media.Brushes;
 using Button = System.Windows.Controls.Button;
@@ -13,12 +16,24 @@ namespace WindowsTranslation.App.Windows;
 
 public partial class OverlayWindow
 {
+    private const int EscapeHotkeyId = 2;
     private readonly DispatcherTimer _scrollTimer = new() { Interval = TimeSpan.FromMilliseconds(40) };
+    private readonly DispatcherTimer _searchDebounceTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
     private readonly List<Run> _matches = [];
     private readonly Dictionary<(nint, ulong), double> _positions = [];
     private int _matchIndex = -1;
+    private bool _globalEscapeAllowed = true;
+    private bool _escapeHotkeyRegistered;
+    private HwndSource? _escapeHwndSource;
+    private ContextMenu? _openContextMenu;
     public event EventHandler? ReadingPreferencesChanged;
     public event EventHandler<TranslatedBlock>? RetranslateBlockRequested;
+
+    public void SetGlobalEscapeEnabled(bool enabled)
+    {
+        _globalEscapeAllowed = enabled;
+        SyncGlobalEscapeHotkey();
+    }
 
     private void InitializeReadingControls()
     {
@@ -28,12 +43,110 @@ public partial class OverlayWindow
             if (reader.VerticalOffset >= reader.ScrollableHeight) StopScrolling();
             else reader.ScrollToVerticalOffset(reader.VerticalOffset + 1);
         };
+        _searchDebounceTimer.Tick += (_, _) =>
+        {
+            _searchDebounceTimer.Stop();
+            if (_document is not null && _mode == OverlayRenderMode.BilingualReader)
+            {
+                ApplyReaderSearchFilter();
+            }
+        };
+        SourceInitialized += (_, _) => SyncGlobalEscapeHotkey();
         IsVisibleChanged += (_, _) =>
         {
-            if (!IsVisible) StopScrolling();
+            if (!IsVisible)
+            {
+                StopScrolling();
+                _searchDebounceTimer.Stop();
+                if (_openContextMenu is { IsOpen: true } menu) menu.IsOpen = false;
+            }
+
+            SyncGlobalEscapeHotkey();
+        };
+        Closed += (_, _) =>
+        {
+            UnregisterGlobalEscapeHotkey();
+            if (_escapeHwndSource is not null)
+            {
+                _escapeHwndSource.RemoveHook(OnEscapeWindowMessage);
+                _escapeHwndSource = null;
+            }
         };
         Deactivated += (_, _) => InPlaceLayer.Opacity = 1;
         ReaderScrollViewer.PreviewMouseWheel += (_, _) => StopScrolling();
+    }
+
+    private void SyncGlobalEscapeHotkey()
+    {
+        var hwnd = Win32Interop.GetHandle(this);
+        if (hwnd == 0)
+        {
+            return;
+        }
+
+        if (IsVisible && _globalEscapeAllowed)
+        {
+            if (_escapeHotkeyRegistered) return;
+            var source = HwndSource.FromHwnd(hwnd);
+            if (source is null) return;
+            if (_escapeHwndSource is null)
+            {
+                _escapeHwndSource = source;
+                _escapeHwndSource.AddHook(OnEscapeWindowMessage);
+            }
+
+            if (Win32Interop.RegisterHotKey(hwnd, EscapeHotkeyId,
+                    HotkeyParser.ModNoRepeat, (uint)KeyInterop.VirtualKeyFromKey(Key.Escape)))
+            {
+                _escapeHotkeyRegistered = true;
+            }
+        }
+        else
+        {
+            UnregisterGlobalEscapeHotkey();
+        }
+    }
+
+    private void UnregisterGlobalEscapeHotkey()
+    {
+        if (_escapeHotkeyRegistered)
+        {
+            var hwnd = Win32Interop.GetHandle(this);
+            if (hwnd != 0)
+            {
+                Win32Interop.UnregisterHotKey(hwnd, EscapeHotkeyId);
+            }
+
+            _escapeHotkeyRegistered = false;
+        }
+    }
+
+    private nint OnEscapeWindowMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
+    {
+        if (message == Win32Interop.WmHotkey && wParam == EscapeHotkeyId && IsVisible)
+        {
+            handled = true;
+            HandleEscapeAction();
+        }
+
+        return 0;
+    }
+
+    private void HandleEscapeAction()
+    {
+        if (_openContextMenu is { IsOpen: true } menu)
+        {
+            menu.IsOpen = false;
+            return;
+        }
+
+        if (_mode == OverlayRenderMode.BilingualReader && ReaderSearchBox.Text.Length > 0)
+        {
+            ReaderSearchBox.Clear();
+            return;
+        }
+
+        HideRequested?.Invoke(this, EventArgs.Empty);
     }
 
     private void OnToggleScroll(object sender, RoutedEventArgs e)
@@ -96,6 +209,8 @@ public partial class OverlayWindow
         AddGroup("显示内容", settings.ReaderLayout,
             [("上下对照", ReaderLayout.Stacked), ("左右对照", ReaderLayout.Parallel), ("仅译文", ReaderLayout.TranslationOnly)],
             n => settings.ReaderLayout = n);
+        menu.Closed += (_, _) => { if (ReferenceEquals(_openContextMenu, menu)) _openContextMenu = null; };
+        _openContextMenu = menu;
         menu.IsOpen = true;
     }
 
@@ -108,13 +223,133 @@ public partial class OverlayWindow
         ReadingPreferencesChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private void HighlightMatches(TextBlock paragraph)
+    private bool FlushReaderSearch()
     {
-        var query = ReaderSearchBox.Text.Trim();
-        if (query.Length == 0) return;
-        var text = paragraph.Text;
+        if (!_searchDebounceTimer.IsEnabled) return false;
+        _searchDebounceTimer.Stop();
+        if (_document is not null && _mode == OverlayRenderMode.BilingualReader)
+        {
+            ApplyReaderSearchFilter();
+            return true;
+        }
+
+        return false;
+    }
+
+    private void ApplyReaderSearchFilter()
+    {
+        _matches.Clear();
+        _matchIndex = -1;
+
+        var rawText = ReaderSearchBox.Text ?? string.Empty;
+        var query = rawText.Trim();
+        SearchHint.Visibility = rawText.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SearchTools.Visibility = query.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        var visibleTextCards = 0;
+        foreach (var item in _readerCards)
+        {
+            if (item.IsImage)
+            {
+                item.Card.Visibility = query.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+                continue;
+            }
+
+            if (query.Length == 0)
+            {
+                item.Card.Visibility = Visibility.Visible;
+                visibleTextCards++;
+                if (item.HasHighlightedInlines)
+                {
+                    RestorePlainText(item);
+                }
+
+                continue;
+            }
+
+            var sourceMatches = item.ShowSource && item.SourceText.Contains(query, StringComparison.OrdinalIgnoreCase);
+            var translatedMatches = item.HasTranslation && item.TranslatedText.Contains(query, StringComparison.OrdinalIgnoreCase);
+            if (!sourceMatches && !translatedMatches)
+            {
+                item.Card.Visibility = Visibility.Collapsed;
+                if (item.HasHighlightedInlines)
+                {
+                    RestorePlainText(item);
+                }
+
+                continue;
+            }
+
+            item.Card.Visibility = Visibility.Visible;
+            visibleTextCards++;
+
+            if (item.SourceTextBlock is not null)
+            {
+                if (sourceMatches)
+                {
+                    HighlightMatchesInPlace(item.SourceTextBlock, item.SourceText, query);
+                }
+                else if (item.HasHighlightedInlines)
+                {
+                    item.SourceTextBlock.Inlines.Clear();
+                    item.SourceTextBlock.Text = item.SourceText;
+                }
+            }
+
+            if (item.TranslatedTextBlock is not null)
+            {
+                if (translatedMatches)
+                {
+                    HighlightMatchesInPlace(item.TranslatedTextBlock, item.TranslatedText, query);
+                }
+                else if (item.HasHighlightedInlines)
+                {
+                    item.TranslatedTextBlock.Inlines.Clear();
+                    item.TranslatedTextBlock.Text = item.TranslatedText;
+                }
+            }
+
+            item.HasHighlightedInlines = true;
+        }
+
+        if (_emptySearchBanner is not null)
+        {
+            _emptySearchBanner.Visibility = query.Length > 0 && visibleTextCards == 0
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
+
+        SearchCount.Text = _matches.Count == 0 ? "0/0" : $"1/{_matches.Count}";
+        if (_matches.Count > 0) MoveToMatch(1);
+    }
+
+    private static void RestorePlainText(ReaderCardItem item)
+    {
+        if (item.SourceTextBlock is not null)
+        {
+            item.SourceTextBlock.Inlines.Clear();
+            item.SourceTextBlock.Text = item.SourceText;
+        }
+
+        if (item.TranslatedTextBlock is not null)
+        {
+            item.TranslatedTextBlock.Inlines.Clear();
+            item.TranslatedTextBlock.Text = item.TranslatedText;
+        }
+
+        item.HasHighlightedInlines = false;
+    }
+
+    private void HighlightMatchesInPlace(TextBlock paragraph, string text, string query)
+    {
         var index = text.IndexOf(query, StringComparison.OrdinalIgnoreCase);
-        if (index < 0) return;
+        if (index < 0)
+        {
+            paragraph.Inlines.Clear();
+            paragraph.Text = text;
+            return;
+        }
+
         paragraph.Inlines.Clear();
         var start = 0;
         while (index >= 0)
@@ -126,11 +361,13 @@ public partial class OverlayWindow
             start = index + query.Length;
             index = text.IndexOf(query, start, StringComparison.OrdinalIgnoreCase);
         }
+
         if (start < text.Length) paragraph.Inlines.Add(new Run(text[start..]));
     }
 
     private void MoveToMatch(int direction)
     {
+        if (FlushReaderSearch() && direction >= 0) return;
         if (_matches.Count == 0) return;
         StopScrolling();
         if (_matchIndex >= 0) _matches[_matchIndex].Background = Brushes.Khaki;
@@ -153,8 +390,7 @@ public partial class OverlayWindow
     {
         if (e.Key == Key.Escape)
         {
-            if (_mode == OverlayRenderMode.BilingualReader && ReaderSearchBox.Text.Length > 0) ReaderSearchBox.Clear();
-            else HideRequested?.Invoke(this, EventArgs.Empty);
+            HandleEscapeAction();
         }
         else if (_mode == OverlayRenderMode.InPlaceOverlay && e.Key == Key.Space)
             InPlaceLayer.Opacity = 0;
@@ -199,6 +435,8 @@ public partial class OverlayWindow
             Add("复制译文", () => CopyToClipboardSafe(block.TranslatedText, "已复制译文"));
         Add("仅重译本段", () => RetranslateBlockRequested?.Invoke(this, block));
         Add("朗读本段", () => SpeakSingleBlockRequested?.Invoke(this, block));
+        menu.Opened += (_, _) => _openContextMenu = menu;
+        menu.Closed += (_, _) => { if (ReferenceEquals(_openContextMenu, menu)) _openContextMenu = null; };
         return menu;
     }
 

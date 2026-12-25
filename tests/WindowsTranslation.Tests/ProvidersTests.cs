@@ -846,9 +846,10 @@ public sealed class ProvidersTests
         await prefetchedSecond.Task.WaitAsync(TimeSpan.FromSeconds(5));
         sink.ReleaseDrain();
 
-        // Wait for second segment to start and finish draining.
+        // Wait for second segment to reach Playing (after Configure creates its drain gate).
         var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (controller.Current.ActiveBlockId != "b-2" && DateTime.UtcNow < deadline)
+        while ((controller.Current.ActiveBlockId != "b-2" || controller.Current.Status != TtsPlaybackStatus.Playing)
+               && DateTime.UtcNow < deadline)
         {
             await Task.Delay(10);
         }
