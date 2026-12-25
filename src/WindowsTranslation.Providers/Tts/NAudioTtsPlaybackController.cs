@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using NAudio.Wave;
 using WindowsTranslation.Core.Interfaces;
 using WindowsTranslation.Core.Models;
@@ -18,6 +21,9 @@ public interface ITtsAudioSink : IDisposable
 
 public sealed class NAudioWaveOutSink : ITtsAudioSink
 {
+    private const int HardwareDesiredLatencyMs = 180;
+    private const int HardwareBufferCount = 3;
+
     private readonly object _sync = new();
     private WaveOutEvent? _waveOut;
     private BufferedWaveProvider? _buffer;
@@ -66,7 +72,8 @@ public sealed class NAudioWaveOutSink : ITtsAudioSink
 
             var waveOut = new WaveOutEvent
             {
-                DesiredLatency = 120
+                DesiredLatency = HardwareDesiredLatencyMs,
+                NumberOfBuffers = HardwareBufferCount
             };
 
             try
@@ -174,6 +181,7 @@ public sealed class NAudioWaveOutSink : ITtsAudioSink
         while (!ct.IsCancellationRequested)
         {
             bool done;
+            var waitHardwareTail = false;
             lock (_sync)
             {
                 if (_disposed || _waveOut is null || _buffer is null)
@@ -187,6 +195,7 @@ public sealed class NAudioWaveOutSink : ITtsAudioSink
                 else if (_waveOut.PlaybackState == PlaybackState.Playing && _buffer.BufferedBytes == 0)
                 {
                     done = true;
+                    waitHardwareTail = true;
                 }
                 else
                 {
@@ -196,10 +205,17 @@ public sealed class NAudioWaveOutSink : ITtsAudioSink
 
             if (done)
             {
+                if (waitHardwareTail)
+                {
+                    // Allow the sound driver's queued hardware buffers to finish playing out
+                    // instead of clipping the end of the utterance on Stop/Configure.
+                    await Task.Delay(HardwareDesiredLatencyMs, ct).ConfigureAwait(false);
+                }
+
                 return;
             }
 
-            await Task.Delay(25, ct).ConfigureAwait(false);
+            await Task.Delay(10, ct).ConfigureAwait(false);
         }
     }
 
@@ -241,8 +257,186 @@ public sealed class NAudioWaveOutSink : ITtsAudioSink
 
 public sealed class NAudioTtsPlaybackController : ITtsPlaybackController
 {
+    public const long DefaultMaxCacheBytes = 16 * 1024 * 1024;
+    public const int DefaultMaxEntryBytes = 4 * 1024 * 1024;
+    public const int DefaultMaxCacheEntries = 64;
+    public const int DefaultStreamPrebufferMs = 240;
+
+    private sealed record CachedAudio(byte[] PcmBytes, int SampleRate, int Channels, int BitsPerSample);
+
+    private sealed class PrefetchHandle(string cacheKey, CancellationTokenSource cts)
+    {
+        private readonly object _sync = new();
+        private readonly TaskCompletionSource<CachedAudio?> _tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private bool _disposed;
+
+        public string CacheKey { get; } = cacheKey;
+        public Task<CachedAudio?> Task => _tcs.Task;
+        public CancellationToken Token => cts.Token;
+
+        public void SetResult(CachedAudio? audio) => _tcs.TrySetResult(audio);
+
+        public void Cancel()
+        {
+            lock (_sync)
+            {
+                if (_disposed) return;
+                cts.Cancel();
+            }
+        }
+
+        public void DisposeCts()
+        {
+            lock (_sync)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                cts.Dispose();
+            }
+        }
+    }
+
+    private sealed class BoundedAudioCache
+    {
+        private sealed record CacheNode(string Key, CachedAudio Audio);
+
+        private readonly object _sync = new();
+        private readonly long _maxBytes;
+        private readonly int _maxEntryBytes;
+        private readonly int _maxEntries;
+        private readonly Dictionary<string, LinkedListNode<CacheNode>> _map = new(StringComparer.Ordinal);
+        private readonly LinkedList<CacheNode> _lru = new();
+        private long _totalBytes;
+        private int _hits;
+        private int _misses;
+        private bool _disposed;
+
+        public BoundedAudioCache(long maxBytes, int maxEntries, int maxEntryBytes)
+        {
+            _maxBytes = Math.Max(0, maxBytes);
+            _maxEntries = Math.Max(0, maxEntries);
+            _maxEntryBytes = Math.Max(0, maxEntryBytes);
+        }
+
+        public int MaxEntryBytes => _maxEntryBytes;
+
+        public bool Contains(string key)
+        {
+            if (_maxBytes == 0 || _maxEntries == 0) return false;
+            lock (_sync)
+            {
+                return _map.ContainsKey(key);
+            }
+        }
+
+        public bool TryGet(string key, out CachedAudio? audio)
+        {
+            if (_maxBytes == 0 || _maxEntries == 0)
+            {
+                audio = null;
+                return false;
+            }
+
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    audio = null;
+                    return false;
+                }
+
+                if (_map.TryGetValue(key, out var node))
+                {
+                    if (node != _lru.First)
+                    {
+                        _lru.Remove(node);
+                        _lru.AddFirst(node);
+                    }
+
+                    _hits++;
+                    audio = node.Value.Audio;
+                    return true;
+                }
+            }
+
+            audio = null;
+            return false;
+        }
+
+        public void RecordMiss() => Interlocked.Increment(ref _misses);
+
+        public void Set(string key, CachedAudio audio)
+        {
+            if (_maxBytes == 0 || _maxEntries == 0) return;
+            var size = audio.PcmBytes.Length;
+            if (size <= 0 || size > _maxEntryBytes || size > _maxBytes) return;
+
+            lock (_sync)
+            {
+                if (_disposed) return;
+                if (_map.TryGetValue(key, out var existing))
+                {
+                    _totalBytes -= existing.Value.Audio.PcmBytes.Length;
+                    existing.Value = new CacheNode(key, audio);
+                    _totalBytes += size;
+                    if (existing != _lru.First)
+                    {
+                        _lru.Remove(existing);
+                        _lru.AddFirst(existing);
+                    }
+                }
+                else
+                {
+                    var node = new LinkedListNode<CacheNode>(new CacheNode(key, audio));
+                    _lru.AddFirst(node);
+                    _map[key] = node;
+                    _totalBytes += size;
+                }
+
+                while ((_totalBytes > _maxBytes || _map.Count > _maxEntries) && _lru.Last is { } oldest)
+                {
+                    _lru.RemoveLast();
+                    _map.Remove(oldest.Value.Key);
+                    _totalBytes -= oldest.Value.Audio.PcmBytes.Length;
+                }
+            }
+        }
+
+        public void Clear()
+        {
+            lock (_sync)
+            {
+                _map.Clear();
+                _lru.Clear();
+                _totalBytes = 0;
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_sync)
+            {
+                _disposed = true;
+                _map.Clear();
+                _lru.Clear();
+                _totalBytes = 0;
+            }
+        }
+
+        public (int Hits, int Misses, int Entries, long Bytes) Snapshot()
+        {
+            lock (_sync)
+            {
+                return (_hits, Volatile.Read(ref _misses), _map.Count, _totalBytes);
+            }
+        }
+    }
+
     private readonly ITtsProvider _ttsProvider;
     private readonly ITtsAudioSink _audioSink;
+    private readonly BoundedAudioCache _audioCache;
+    private readonly bool _enablePrefetch;
+    private readonly int _streamPrebufferMs;
     private readonly object _stateLock = new();
 
     private List<TranslatedBlock> _queue = [];
@@ -251,22 +445,49 @@ public sealed class NAudioTtsPlaybackController : ITtsPlaybackController
     private DoubaoTtsSettings? _lastSettings;
     private CancellationTokenSource? _activeCts;
     private long _generation;
+    private int _prefetchRequests;
+    private int _prefetchHits;
     private bool _disposed;
 
     public TtsPlaybackSnapshot Current { get; private set; } = TtsPlaybackSnapshot.IdleDefault;
+    public TtsSegmentTiming? LastSegmentTiming { get; private set; }
 
     public event EventHandler<TtsPlaybackSnapshot>? StateChanged;
+    public event EventHandler<TtsSegmentTiming>? SegmentTimingRecorded;
 
     public NAudioTtsPlaybackController(ITtsProvider ttsProvider)
         : this(ttsProvider, new NAudioWaveOutSink())
     {
     }
 
-    public NAudioTtsPlaybackController(ITtsProvider ttsProvider, ITtsAudioSink audioSink)
+    public NAudioTtsPlaybackController(
+        ITtsProvider ttsProvider,
+        ITtsAudioSink audioSink,
+        long maxCacheBytes = DefaultMaxCacheBytes,
+        int maxCacheEntries = DefaultMaxCacheEntries,
+        bool enablePrefetch = true,
+        int streamPrebufferMs = DefaultStreamPrebufferMs)
     {
         _ttsProvider = ttsProvider ?? throw new ArgumentNullException(nameof(ttsProvider));
         _audioSink = audioSink ?? throw new ArgumentNullException(nameof(audioSink));
+        _audioCache = new BoundedAudioCache(maxCacheBytes, maxCacheEntries, Math.Min(DefaultMaxEntryBytes, (int)Math.Min(int.MaxValue, Math.Max(0, maxCacheBytes))));
+        _enablePrefetch = enablePrefetch;
+        _streamPrebufferMs = Math.Clamp(streamPrebufferMs, 0, 1000);
     }
+
+    public TtsCacheStats GetCacheStats()
+    {
+        var (hits, misses, entries, bytes) = _audioCache.Snapshot();
+        return new TtsCacheStats(
+            Hits: hits,
+            Misses: misses,
+            PrefetchRequests: Volatile.Read(ref _prefetchRequests),
+            PrefetchHits: Volatile.Read(ref _prefetchHits),
+            CachedEntries: entries,
+            CachedBytes: bytes);
+    }
+
+    public void ClearAudioCache() => _audioCache.Clear();
 
     public Task SpeakSingleBlockAsync(
         TranslatedBlock block,
@@ -497,6 +718,7 @@ public sealed class NAudioTtsPlaybackController : ITtsPlaybackController
         }
 
         CancelAndDisposeSafely(oldCts);
+        _audioCache.Dispose();
         try
         {
             _audioSink.Dispose();
@@ -576,6 +798,8 @@ public sealed class NAudioTtsPlaybackController : ITtsPlaybackController
         StopSinkSafely();
 
         var token = runCts.Token;
+        PrefetchHandle? pendingPrefetch = null;
+        long? lastDrainEndTimestamp = null;
         try
         {
             for (var index = startIndex; index < queue.Count; index++)
@@ -591,6 +815,8 @@ public sealed class NAudioTtsPlaybackController : ITtsPlaybackController
                 {
                     continue;
                 }
+
+                var segmentSw = Stopwatch.StartNew();
 
                 if (!PublishStateIfCurrent(
                         myGeneration,
@@ -612,27 +838,129 @@ public sealed class NAudioTtsPlaybackController : ITtsPlaybackController
                     SampleRate: settings.SampleRate,
                     SpeechRate: settings.SpeechRate,
                     LoudnessRate: settings.LoudnessRate);
+                var cacheKey = BuildAudioCacheKey(ttsRequest, settings);
+                var requestDispatchMs = segmentSw.Elapsed.TotalMilliseconds;
+
+                CachedAudio? readyAudio = null;
+                var fromCache = false;
+                var fromPrefetch = false;
+
+                if (pendingPrefetch is not null)
+                {
+                    var prefetch = pendingPrefetch;
+                    pendingPrefetch = null;
+                    if (string.Equals(prefetch.CacheKey, cacheKey, StringComparison.Ordinal))
+                    {
+                        readyAudio = await prefetch.Task.WaitAsync(token).ConfigureAwait(false);
+                        if (readyAudio is not null)
+                        {
+                            fromPrefetch = true;
+                            Interlocked.Increment(ref _prefetchHits);
+                        }
+                    }
+                    else
+                    {
+                        prefetch.Cancel();
+                    }
+                }
+
+                if (readyAudio is null && _audioCache.TryGet(cacheKey, out var cachedAudio))
+                {
+                    readyAudio = cachedAudio;
+                    fromCache = true;
+                }
 
                 var playbackStarted = false;
+                double firstAudioChunkMs = 0;
+                double playbackStartMs = 0;
+                double? interSegmentGapMs = null;
+                var totalPcmBytes = 0;
 
-                await foreach (var chunk in _ttsProvider.StreamSynthesizeAsync(ttsRequest, settings, token).ConfigureAwait(false))
+                if (readyAudio is not null)
                 {
-                    if (token.IsCancellationRequested || !IsCurrentGeneration(myGeneration))
+                    var audio = readyAudio;
+                    var segIndex = index;
+                    var cachedFlag = fromCache;
+                    var prefetchedFlag = fromPrefetch;
+                    var prevDrain = lastDrainEndTimestamp;
+
+                    // Offload sink configure and WritePcm off the caller (UI) thread while keeping ActiveBlockId synchronous above.
+                    var started = await Task.Run(() =>
+                    {
+                        if (token.IsCancellationRequested || !IsCurrentGeneration(myGeneration))
+                        {
+                            return false;
+                        }
+
+                        firstAudioChunkMs = segmentSw.Elapsed.TotalMilliseconds;
+                        totalPcmBytes = audio.PcmBytes.Length;
+                        _audioSink.Configure(audio.SampleRate, audio.Channels, audio.BitsPerSample);
+                        // Start playback after priming an initial slice so large cached clips never block WritePcm before Start().
+                        var initialWrite = Math.Min(audio.PcmBytes.Length, 32768);
+                        _audioSink.WritePcm(audio.PcmBytes, 0, initialWrite, token);
+                        _audioSink.Start();
+                        playbackStartMs = segmentSw.Elapsed.TotalMilliseconds;
+                        if (prevDrain is { } prevDrainEnd)
+                        {
+                            interSegmentGapMs = Stopwatch.GetElapsedTime(prevDrainEnd).TotalMilliseconds;
+                        }
+
+                        if (!PublishStateIfCurrent(
+                                myGeneration,
+                                segIndex,
+                                new TtsPlaybackSnapshot(
+                                    TtsPlaybackStatus.Playing,
+                                    block.Source.Id,
+                                    segIndex,
+                                    queue.Count,
+                                    contentMode,
+                                    speedMultiplier)))
+                        {
+                            StopSinkSafely();
+                            return false;
+                        }
+
+                        RecordTiming(new TtsSegmentTiming(
+                            block.Source.Id, segIndex, cachedFlag, prefetchedFlag,
+                            requestDispatchMs, firstAudioChunkMs, playbackStartMs,
+                            interSegmentGapMs, totalPcmBytes));
+
+                        pendingPrefetch = TryStartPrefetch(queue, segIndex + 1, contentMode, settings, token);
+                        if (initialWrite < audio.PcmBytes.Length)
+                        {
+                            _audioSink.WritePcm(audio.PcmBytes, initialWrite, audio.PcmBytes.Length - initialWrite, token);
+                        }
+
+                        return true;
+                    }, token).ConfigureAwait(false);
+
+                    if (!started)
                     {
                         return;
                     }
 
-                    if (chunk.Data.Length == 0)
-                    {
-                        continue;
-                    }
+                    playbackStarted = true;
+                }
+                else
+                {
+                    _audioCache.RecordMiss();
+                    MemoryStream? cacheBuffer = _audioCache.MaxEntryBytes > 0 ? new MemoryStream() : null;
+                    var sampleRate = settings.SampleRate;
+                    var channels = 1;
+                    var bitsPerSample = 16;
+                    var sinkConfigured = false;
+                    var prebufferTargetBytes = 0;
+                    var prebufferedBytes = 0;
 
-                    if (!playbackStarted)
+                    bool TryStartStreamPlayback()
                     {
-                        _audioSink.Configure(chunk.SampleRate, chunk.Channels, chunk.BitsPerSample);
-                        _audioSink.WritePcm(chunk.Data, 0, chunk.Data.Length, token);
                         _audioSink.Start();
                         playbackStarted = true;
+                        playbackStartMs = segmentSw.Elapsed.TotalMilliseconds;
+                        if (lastDrainEndTimestamp is { } prevDrainEnd)
+                        {
+                            interSegmentGapMs = Stopwatch.GetElapsedTime(prevDrainEnd).TotalMilliseconds;
+                        }
 
                         if (!PublishStateIfCurrent(
                                 myGeneration,
@@ -646,18 +974,100 @@ public sealed class NAudioTtsPlaybackController : ITtsPlaybackController
                                     speedMultiplier)))
                         {
                             StopSinkSafely();
-                            return;
+                            return false;
+                        }
+
+                        return true;
+                    }
+
+                    try
+                    {
+                        await foreach (var chunk in _ttsProvider.StreamSynthesizeAsync(ttsRequest, settings, token).ConfigureAwait(false))
+                        {
+                            if (token.IsCancellationRequested || !IsCurrentGeneration(myGeneration))
+                            {
+                                return;
+                            }
+
+                            if (chunk.Data.Length == 0)
+                            {
+                                continue;
+                            }
+
+                            totalPcmBytes += chunk.Data.Length;
+                            if (cacheBuffer is not null)
+                            {
+                                if (cacheBuffer.Length + chunk.Data.Length <= _audioCache.MaxEntryBytes)
+                                {
+                                    cacheBuffer.Write(chunk.Data, 0, chunk.Data.Length);
+                                }
+                                else
+                                {
+                                    cacheBuffer.Dispose();
+                                    cacheBuffer = null;
+                                }
+                            }
+
+                            if (!sinkConfigured)
+                            {
+                                firstAudioChunkMs = segmentSw.Elapsed.TotalMilliseconds;
+                                sampleRate = chunk.SampleRate;
+                                channels = chunk.Channels;
+                                bitsPerSample = chunk.BitsPerSample;
+                                var bytesPerSec = Math.Max(1L, (long)sampleRate * Math.Max(1, channels) * Math.Max(1, bitsPerSample / 8));
+                                prebufferTargetBytes = _streamPrebufferMs <= 0
+                                    ? 0
+                                    : (int)Math.Min(int.MaxValue, bytesPerSec * _streamPrebufferMs / 1000);
+                                _audioSink.Configure(sampleRate, channels, bitsPerSample);
+                                sinkConfigured = true;
+                            }
+
+                            _audioSink.WritePcm(chunk.Data, 0, chunk.Data.Length, token);
+
+                            if (!playbackStarted)
+                            {
+                                prebufferedBytes += chunk.Data.Length;
+                                if (prebufferedBytes >= prebufferTargetBytes && !TryStartStreamPlayback())
+                                {
+                                    return;
+                                }
+                            }
+                        }
+
+                        // Flush short clips whose total length is smaller than the jitter pre-buffer.
+                        if (sinkConfigured && !playbackStarted)
+                        {
+                            if (token.IsCancellationRequested || !IsCurrentGeneration(myGeneration) || !TryStartStreamPlayback())
+                            {
+                                return;
+                            }
+                        }
+
+                        if (playbackStarted)
+                        {
+                            RecordTiming(new TtsSegmentTiming(
+                                block.Source.Id, index, FromCache: false, FromPrefetch: false,
+                                requestDispatchMs, firstAudioChunkMs, playbackStartMs,
+                                interSegmentGapMs, totalPcmBytes));
+
+                            if (cacheBuffer is not null && cacheBuffer.Length > 0 && !token.IsCancellationRequested && IsCurrentGeneration(myGeneration))
+                            {
+                                _audioCache.Set(cacheKey, new CachedAudio(cacheBuffer.ToArray(), sampleRate, channels, bitsPerSample));
+                            }
+
+                            pendingPrefetch = TryStartPrefetch(queue, index + 1, contentMode, settings, token);
                         }
                     }
-                    else
+                    finally
                     {
-                        _audioSink.WritePcm(chunk.Data, 0, chunk.Data.Length, token);
+                        cacheBuffer?.Dispose();
                     }
                 }
 
                 if (playbackStarted)
                 {
                     await _audioSink.WaitForDrainAsync(token).ConfigureAwait(false);
+                    lastDrainEndTimestamp = Stopwatch.GetTimestamp();
                 }
             }
 
@@ -718,6 +1128,7 @@ public sealed class NAudioTtsPlaybackController : ITtsPlaybackController
         }
         finally
         {
+            pendingPrefetch?.Cancel();
             lock (_stateLock)
             {
                 if (ReferenceEquals(_activeCts, runCts))
@@ -728,6 +1139,140 @@ public sealed class NAudioTtsPlaybackController : ITtsPlaybackController
 
             runCts.Dispose();
         }
+    }
+
+    private PrefetchHandle? TryStartPrefetch(
+        List<TranslatedBlock> queue,
+        int startIndex,
+        TtsTargetContent contentMode,
+        DoubaoTtsSettings settings,
+        CancellationToken parentToken)
+    {
+        if (!_enablePrefetch || parentToken.IsCancellationRequested || startIndex >= queue.Count)
+        {
+            return null;
+        }
+
+        for (var i = startIndex; i < queue.Count; i++)
+        {
+            var text = BuildSpeakText(queue[i], contentMode);
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                continue;
+            }
+
+            var nextRequest = new TtsRequest(
+                Text: text,
+                Speaker: settings.Speaker,
+                SampleRate: settings.SampleRate,
+                SpeechRate: settings.SpeechRate,
+                LoudnessRate: settings.LoudnessRate);
+            var nextKey = BuildAudioCacheKey(nextRequest, settings);
+            if (_audioCache.Contains(nextKey))
+            {
+                return null;
+            }
+
+            var prefetchCts = CancellationTokenSource.CreateLinkedTokenSource(parentToken);
+            Interlocked.Increment(ref _prefetchRequests);
+            var handle = new PrefetchHandle(nextKey, prefetchCts);
+            _ = RunPrefetchAsync(nextRequest, nextKey, settings, handle);
+            return handle;
+        }
+
+        return null;
+    }
+
+    private async Task RunPrefetchAsync(
+        TtsRequest request,
+        string cacheKey,
+        DoubaoTtsSettings settings,
+        PrefetchHandle handle)
+    {
+        CachedAudio? result = null;
+        try
+        {
+            using var buffer = new MemoryStream();
+            var sampleRate = settings.SampleRate;
+            var channels = 1;
+            var bitsPerSample = 16;
+            var hasFormat = false;
+            var maxPrefetchBytes = _audioCache.MaxEntryBytes > 0 ? _audioCache.MaxEntryBytes : DefaultMaxEntryBytes;
+
+            await foreach (var chunk in _ttsProvider.StreamSynthesizeAsync(request, settings, handle.Token).ConfigureAwait(false))
+            {
+                if (handle.Token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                if (chunk.Data.Length == 0)
+                {
+                    continue;
+                }
+
+                if (!hasFormat)
+                {
+                    sampleRate = chunk.SampleRate;
+                    channels = chunk.Channels;
+                    bitsPerSample = chunk.BitsPerSample;
+                    hasFormat = true;
+                }
+
+                if (buffer.Length + chunk.Data.Length > maxPrefetchBytes)
+                {
+                    return;
+                }
+
+                buffer.Write(chunk.Data, 0, chunk.Data.Length);
+            }
+
+            if (handle.Token.IsCancellationRequested || buffer.Length == 0)
+            {
+                return;
+            }
+
+            var audio = new CachedAudio(buffer.ToArray(), sampleRate, channels, bitsPerSample);
+            _audioCache.Set(cacheKey, audio);
+            result = audio;
+        }
+        catch
+        {
+            // Prefetch failures are ignored; foreground playback will synthesize and report errors normally.
+            result = null;
+        }
+        finally
+        {
+            handle.SetResult(result);
+            handle.DisposeCts();
+        }
+    }
+
+    private void RecordTiming(TtsSegmentTiming timing)
+    {
+        LastSegmentTiming = timing;
+        SegmentTimingRecorded?.Invoke(this, timing);
+    }
+
+    internal static string BuildAudioCacheKey(TtsRequest request, DoubaoTtsSettings settings)
+    {
+        var resourceId = string.IsNullOrWhiteSpace(settings.ResourceId)
+            ? DoubaoTtsV3Provider.DefaultSeedTts3Model
+            : settings.ResourceId.Trim();
+        var isSeedTts3 = DoubaoTtsV3Provider.IsSeedTts3Mode(settings.Endpoint, resourceId);
+        var defaultSpeaker = isSeedTts3 ? "multi_female_vv_v3_uranus_bigtts" : "zh_female_vv_uranus_bigtts";
+        var speaker = string.IsNullOrWhiteSpace(request.Speaker)
+            ? (string.IsNullOrWhiteSpace(settings.Speaker) ? defaultSpeaker : settings.Speaker.Trim())
+            : request.Speaker.Trim();
+        var resolvedUrl = DoubaoTtsV3Provider.ResolveRequestUrl(settings.Endpoint, speaker, isSeedTts3);
+        var sampleRate = request.SampleRate > 0 ? request.SampleRate : (settings.SampleRate > 0 ? settings.SampleRate : 24000);
+        var speechRate = Math.Clamp(request.SpeechRate, -50, 100);
+        var loudnessRate = Math.Clamp(request.LoudnessRate, -50, 100);
+        var authScope = isSeedTts3 || settings.AuthMode == DoubaoAuthMode.ApiKeyV3
+            ? $"k:{(settings.ApiKey ?? string.Empty).Trim()}"
+            : $"a:{(settings.AppId ?? string.Empty).Trim()}:{(settings.AccessKey ?? string.Empty).Trim()}";
+        var payload = $"{resolvedUrl}\0{resourceId}\0{speaker}\0{sampleRate}\0{speechRate}\0{loudnessRate}\0{authScope}\0{request.Text.Trim()}";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
     }
 
     private bool IsCurrentGeneration(long generation)

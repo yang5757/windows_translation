@@ -330,7 +330,11 @@ public sealed class DoubaoTtsV3Provider : ITtsProvider
         }
     }
 
-    private static HttpClient CreateDefaultHttpClient() => new()
+    private static HttpClient CreateDefaultHttpClient() => new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+        MaxConnectionsPerServer = 4
+    })
     {
         Timeout = TimeSpan.FromMinutes(3)
     };

@@ -53,3 +53,22 @@ public sealed record PcmAudioChunk(
     int SampleRate,
     int Channels = 1,
     int BitsPerSample = 16);
+
+public sealed record TtsSegmentTiming(
+    string BlockId,
+    int SegmentIndex,
+    bool FromCache,
+    bool FromPrefetch,
+    double RequestDispatchMs,
+    double FirstAudioChunkMs,
+    double PlaybackStartMs,
+    double? InterSegmentGapMs,
+    int TotalPcmBytes);
+
+public sealed record TtsCacheStats(
+    int Hits,
+    int Misses,
+    int PrefetchRequests,
+    int PrefetchHits,
+    int CachedEntries,
+    long CachedBytes);

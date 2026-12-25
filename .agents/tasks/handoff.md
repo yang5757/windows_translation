@@ -122,3 +122,9 @@
 - `codex/performance-optimization` 从 `93a5389`（第二阶段已单笔提交）继续。Core 在 `TranslationPipeline` 合并文档内重复段落并按原 ID 回填，并发同配置划词共享在途调用且隔离取消，支持多批首批前置与逐批回调，默认 `MaxConcurrency` 调整为 `4`；Providers 为默认 `HttpClient` 启用连接池与响应解压；App 在 `AppCoordinator` 与 `OverlayWindow` 接入逐批渲染并保持阅读器滚动位置与取消隔离。代码及记录留在工作区，尚未提交。
 - Debug 与 Release 均 0 警告 0 错误，各 64/64 测试通过，并完成 .NET 9 WPF Release 逐批渲染、待译右键菜单、取消收敛与滚动保持实测。对照数据、并发取舍与未验证项见 [第三阶段检查点](../checkpoints/translation-perf.md) 与 [审计](../audit/translation-perf.tsv)。
 - [性能计划](active.md) 完成 3/6。下一步进入第四阶段：测量 `NAudioTtsPlaybackController` 请求、首个音频块、实际开播与段间停顿基线，再评估下一段预取和限量音频缓存。
+
+## tts-perf · 2026-12-25 第四阶段完成
+
+- `codex/performance-optimization` 从 `93e5c9a`（第三阶段已单笔提交）继续。Core 新增 `TtsSegmentTiming` 与 `TtsCacheStats`；Providers 在 `NAudioTtsPlaybackController` 增加分段计时、16 MiB/64 条按参数区分的 LRU PCM 缓存与代际隔离的下一段预取、240 ms 流式抖动预缓冲，升级 `NAudioWaveOutSink` 为三缓冲（180 ms）+ 10 ms 排空轮询 + 可取消硬件尾缓冲防截断，并为 `DoubaoTtsV3Provider` 默认 `HttpClient` 启用连接池。代码及记录留在工作区，尚未提交。
+- Debug 与 Release 均 0 警告 0 错误，各 72/72 测试通过；3 轮模拟基准中段间停顿由 `186.1 ms` 降至 `0.1 ms`，4 段总时长由 `2537.9 ms` 降至 `1701.2 ms`，划词重播/重复弹窗请求减半且开播降至 `0.1 ms`。详见 [第四阶段检查点](../checkpoints/tts-perf.md) 与 [审计](../audit/tts-perf.tsv)。
+- [性能计划](active.md) 完成 4/6。下一步进入第五阶段：以 `OverlayWindow.OnReaderSearchChanged` 为入口测量长文开窗、连续搜索、滚动与朗读高亮耗时和分配，减少每次输入引起的全文重建。

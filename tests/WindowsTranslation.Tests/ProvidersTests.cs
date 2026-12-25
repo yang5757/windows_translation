@@ -772,6 +772,363 @@ public sealed class ProvidersTests
             (services.TranslationCache as IDisposable)?.Dispose();
         }
     }
+
+    [Fact]
+    public async Task NAudioTtsPlaybackController_AudioCacheDistinguishesParamsAndEnforcesByteCap()
+    {
+        var sink = new MockAudioSink(blockDrain: false);
+        var fakeTts = new FakeTtsProvider(static async (req, _, ct) =>
+        {
+            await Task.Yield();
+            ct.ThrowIfCancellationRequested();
+            return new PcmAudioChunk(new byte[1024], req.SampleRate, 1, 16);
+        });
+
+        using var controller = new NAudioTtsPlaybackController(fakeTts, sink, maxCacheBytes: 2048, maxCacheEntries: 4);
+        var b1 = new TranslatedBlock(new DocumentBlock("b-1", DocumentBlockKind.Paragraph, default, "One", null, ColorRgb.Black, ColorRgb.White, 14, false, 0), "第一句", false);
+        var b2 = new TranslatedBlock(new DocumentBlock("b-2", DocumentBlockKind.Paragraph, default, "Two", null, ColorRgb.Black, ColorRgb.White, 14, false, 1), "第二句", false);
+        var b3 = new TranslatedBlock(new DocumentBlock("b-3", DocumentBlockKind.Paragraph, default, "Three", null, ColorRgb.Black, ColorRgb.White, 14, false, 2), "第三句", false);
+
+        var settings = new DoubaoTtsSettings { ApiKey = "k1", Speaker = "voice-a", SpeechRate = 0 };
+        await controller.SpeakSingleBlockAsync(b1, TtsTargetContent.TranslatedText, settings);
+        await controller.SpeakSingleBlockAsync(b1, TtsTargetContent.TranslatedText, settings);
+        Assert.Single(fakeTts.ReceivedRequests);
+        Assert.True(controller.LastSegmentTiming!.FromCache);
+
+        // Changing speaker or speech rate must miss cache and call provider again.
+        var voiceB = settings.Clone();
+        voiceB.Speaker = "voice-b";
+        await controller.SpeakSingleBlockAsync(b1, TtsTargetContent.TranslatedText, voiceB);
+        Assert.Equal(2, fakeTts.ReceivedRequests.Count);
+        Assert.False(controller.LastSegmentTiming!.FromCache);
+
+        var faster = settings.Clone();
+        faster.SpeechRate = 25;
+        await controller.SpeakSingleBlockAsync(b1, TtsTargetContent.TranslatedText, faster);
+        Assert.Equal(3, fakeTts.ReceivedRequests.Count);
+
+        // Byte cap (2048 bytes = max 2 entries of 1024 bytes) evicts oldest entries.
+        await controller.SpeakSingleBlockAsync(b2, TtsTargetContent.TranslatedText, settings);
+        await controller.SpeakSingleBlockAsync(b3, TtsTargetContent.TranslatedText, settings);
+        var stats = controller.GetCacheStats();
+        Assert.True(stats.CachedBytes <= 2048);
+        Assert.Equal(2, stats.CachedEntries);
+        Assert.Equal(1, stats.Hits);
+    }
+
+    [Fact]
+    public async Task NAudioTtsPlaybackController_PrefetchesNextSegmentAndRecordsTimings()
+    {
+        var sink = new MockAudioSink(blockDrain: true);
+        var prefetchedSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fakeTts = new FakeTtsProvider(async (req, _, ct) =>
+        {
+            await Task.Yield();
+            ct.ThrowIfCancellationRequested();
+            if (req.Text == "第二段") prefetchedSecond.TrySetResult();
+            return new PcmAudioChunk([1, 2, 3, 4], req.SampleRate, 1, 16);
+        });
+
+        using var controller = new NAudioTtsPlaybackController(fakeTts, sink);
+        var timings = new ConcurrentQueue<TtsSegmentTiming>();
+        controller.SegmentTimingRecorded += (_, t) => timings.Enqueue(t);
+
+        var capture = new CaptureResult(true, [1], 100, 100, new PixelRect(0, 0, 100, 100), DpiScale.Identity, 1, "Doc", 1);
+        var blocks = new[]
+        {
+            new TranslatedBlock(new DocumentBlock("b-1", DocumentBlockKind.Paragraph, default, "One", null, ColorRgb.Black, ColorRgb.White, 14, false, 0), "第一段", false),
+            new TranslatedBlock(new DocumentBlock("b-2", DocumentBlockKind.Paragraph, default, "Two", null, ColorRgb.Black, ColorRgb.White, 14, false, 1), "第二段", false)
+        };
+        var doc = new TranslatedDocument(capture, new LayoutDocument(blocks.Select(b => b.Source).ToList(), 100, 100, ColorRgb.Black, ColorRgb.White, false, false),
+            blocks, "简体中文", DateTimeOffset.UtcNow, 0, 1);
+
+        var playTask = controller.PlayDocumentAsync(doc, 0, TtsTargetContent.TranslatedText, new DoubaoTtsSettings { ApiKey = "k1" });
+        await prefetchedSecond.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        sink.ReleaseDrain();
+
+        // Wait for second segment to start and finish draining.
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (controller.Current.ActiveBlockId != "b-2" && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+        sink.ReleaseDrain();
+        await playTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var recorded = timings.ToArray();
+        Assert.Equal(2, recorded.Length);
+        Assert.False(recorded[0].FromPrefetch);
+        Assert.Null(recorded[0].InterSegmentGapMs);
+        Assert.True(recorded[1].FromPrefetch);
+        Assert.NotNull(recorded[1].InterSegmentGapMs);
+        var stats = controller.GetCacheStats();
+        Assert.Equal(1, stats.PrefetchRequests);
+        Assert.Equal(1, stats.PrefetchHits);
+        Assert.Equal(2, fakeTts.ReceivedRequests.Count);
+    }
+
+    [Fact]
+    public async Task NAudioTtsPlaybackController_StopCancelsPrefetchAndPreventsStalePlayback()
+    {
+        var sink = new MockAudioSink(blockDrain: true);
+        var prefetchCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var prefetchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fakeTts = new FakeTtsProvider(async (req, _, ct) =>
+        {
+            if (req.Text == "第二段")
+            {
+                prefetchStarted.TrySetResult();
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    prefetchCancelled.TrySetResult();
+                    throw;
+                }
+            }
+
+            return new PcmAudioChunk([1, 2, 3, 4], req.SampleRate, 1, 16);
+        });
+
+        using var controller = new NAudioTtsPlaybackController(fakeTts, sink);
+        var capture = new CaptureResult(true, [1], 100, 100, new PixelRect(0, 0, 100, 100), DpiScale.Identity, 1, "Doc", 1);
+        var blocks = new[]
+        {
+            new TranslatedBlock(new DocumentBlock("b-1", DocumentBlockKind.Paragraph, default, "One", null, ColorRgb.Black, ColorRgb.White, 14, false, 0), "第一段", false),
+            new TranslatedBlock(new DocumentBlock("b-2", DocumentBlockKind.Paragraph, default, "Two", null, ColorRgb.Black, ColorRgb.White, 14, false, 1), "第二段", false)
+        };
+        var doc = new TranslatedDocument(capture, new LayoutDocument(blocks.Select(b => b.Source).ToList(), 100, 100, ColorRgb.Black, ColorRgb.White, false, false),
+            blocks, "简体中文", DateTimeOffset.UtcNow, 0, 1);
+
+        var playTask = controller.PlayDocumentAsync(doc, 0, TtsTargetContent.TranslatedText, new DoubaoTtsSettings { ApiKey = "k1" });
+        await prefetchStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var startsBeforeStop = sink.StartCount;
+
+        controller.Stop();
+        await prefetchCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await playTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(TtsPlaybackStatus.Idle, controller.Current.Status);
+        Assert.Equal(startsBeforeStop, sink.StartCount);
+        Assert.Equal(4, sink.TotalBytesWritten);
+    }
+
+    [Fact]
+    public async Task NAudioTtsPlaybackController_SelectionPopupCloseStopNeverPlaysLateAudio()
+    {
+        var sink = new MockAudioSink(blockDrain: false);
+        var synthesisStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseLateChunk = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fakeTts = new FakeTtsProvider(async (req, _, ct) =>
+        {
+            synthesisStarted.TrySetResult();
+            await releaseLateChunk.Task;
+            return new PcmAudioChunk([9, 8, 7, 6], req.SampleRate, 1, 16);
+        });
+
+        using var controller = new NAudioTtsPlaybackController(fakeTts, sink);
+        var selectionBlock = new TranslatedBlock(
+            new DocumentBlock("selection-123", DocumentBlockKind.Paragraph, default, "Hi", null, ColorRgb.Black, ColorRgb.White, 14, false, 0),
+            "你好",
+            false);
+
+        var speakTask = controller.SpeakSingleBlockAsync(selectionBlock, TtsTargetContent.TranslatedText, new DoubaoTtsSettings { ApiKey = "k1" });
+        await synthesisStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("selection-123", controller.Current.ActiveBlockId);
+
+        // Simulate SelectionWindow.Closed calling Stop() when ActiveBlockId matches.
+        if (controller.Current.ActiveBlockId == "selection-123")
+        {
+            controller.Stop();
+        }
+
+        releaseLateChunk.TrySetResult();
+        await speakTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(TtsPlaybackStatus.Idle, controller.Current.Status);
+        Assert.Equal(0, sink.StartCount);
+        Assert.Equal(0, sink.TotalBytesWritten);
+        Assert.Equal(0, controller.GetCacheStats().CachedEntries);
+    }
+
+    private sealed class OrderTrackingSink : ITtsAudioSink
+    {
+        public List<string> Events { get; } = [];
+        public int BufferedBytes => 0;
+
+        public void Configure(int sampleRate, int channels = 1, int bitsPerSample = 16) => Events.Add("configure");
+        public void WritePcm(byte[] buffer, int offset, int count, CancellationToken ct = default) => Events.Add($"write:{count}");
+        public void Start() => Events.Add("start");
+        public void Pause() { }
+        public void Resume() { }
+        public void Stop() { }
+        public Task WaitForDrainAsync(CancellationToken ct) => Task.CompletedTask;
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public async Task NAudioTtsPlaybackController_LargeCachedClip_StartsBeforeWritingRemainder()
+    {
+        var sink = new OrderTrackingSink();
+        var largePcm = new byte[48000];
+        var fakeTts = new FakeTtsProvider(async (req, _, ct) =>
+        {
+            await Task.Yield();
+            return new PcmAudioChunk(largePcm, req.SampleRate, 1, 16);
+        });
+
+        using var controller = new NAudioTtsPlaybackController(fakeTts, sink);
+        var block = new TranslatedBlock(
+            new DocumentBlock("b-large", DocumentBlockKind.Paragraph, default, "Long", null, ColorRgb.Black, ColorRgb.White, 14, false, 0),
+            "较长缓存音频段落",
+            false);
+        var settings = new DoubaoTtsSettings { ApiKey = "k1" };
+
+        await controller.SpeakSingleBlockAsync(block, TtsTargetContent.TranslatedText, settings);
+        sink.Events.Clear();
+
+        await controller.SpeakSingleBlockAsync(block, TtsTargetContent.TranslatedText, settings);
+        Assert.Single(fakeTts.ReceivedRequests);
+        Assert.Equal(["configure", "write:32768", "start", "write:15232"], sink.Events);
+    }
+
+    [Fact]
+    public async Task NAudioTtsPlaybackController_NextReusesPrefetchedAudioAndVoiceSwitchNeverPlaysOldVoice()
+    {
+        var sink = new MockAudioSink(blockDrain: true);
+        var secondPrefetched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var voiceBPlaying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fakeTts = new FakeTtsProvider(async (req, _, ct) =>
+        {
+            await Task.Yield();
+            ct.ThrowIfCancellationRequested();
+            if (req.Text == "第二段") secondPrefetched.TrySetResult();
+            return new PcmAudioChunk([1, 2, 3, 4], req.SampleRate, 1, 16);
+        });
+
+        using var controller = new NAudioTtsPlaybackController(fakeTts, sink);
+        controller.StateChanged += (_, s) =>
+        {
+            if (s.Status == TtsPlaybackStatus.Playing && s.ActiveBlockId == "b-1" && s.ContentMode == TtsTargetContent.SourceText)
+                voiceBPlaying.TrySetResult();
+        };
+
+        var capture = new CaptureResult(true, [1], 100, 100, new PixelRect(0, 0, 100, 100), DpiScale.Identity, 1, "Doc", 1);
+        var blocks = new[]
+        {
+            new TranslatedBlock(new DocumentBlock("b-1", DocumentBlockKind.Paragraph, default, "Hello", null, ColorRgb.Black, ColorRgb.White, 14, false, 0), "第一段", false),
+            new TranslatedBlock(new DocumentBlock("b-2", DocumentBlockKind.Paragraph, default, "World", null, ColorRgb.Black, ColorRgb.White, 14, false, 1), "第二段", false)
+        };
+        var doc = new TranslatedDocument(capture, new LayoutDocument(blocks.Select(b => b.Source).ToList(), 100, 100, ColorRgb.Black, ColorRgb.White, false, false),
+            blocks, "简体中文", DateTimeOffset.UtcNow, 0, 1);
+
+        var settingsA = new DoubaoTtsSettings { ApiKey = "k1", Speaker = "voice-a" };
+        var play1 = controller.PlayDocumentAsync(doc, 0, TtsTargetContent.TranslatedText, settingsA);
+        await secondPrefetched.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // Wait briefly for prefetch task to commit into cache before skipping with NextAsync.
+        var deadline = DateTime.UtcNow.AddSeconds(2);
+        while (controller.GetCacheStats().CachedEntries < 2 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        var nextTask = controller.NextAsync();
+        deadline = DateTime.UtcNow.AddSeconds(2);
+        while (controller.Current.ActiveBlockId != "b-2" && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+        // Jumping via NextAsync hit the prefetched cache entry without a 3rd provider request.
+        Assert.Equal(2, fakeTts.ReceivedRequests.Count);
+
+        // Switching content mode & voice mid-playback stops old playback and requests new voice.
+        var settingsB = new DoubaoTtsSettings { ApiKey = "k1", Speaker = "voice-b" };
+        var switchTask = controller.SpeakSingleBlockAsync(blocks[0], TtsTargetContent.SourceText, settingsB);
+        await voiceBPlaying.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(3, fakeTts.ReceivedRequests.Count);
+        Assert.Equal("voice-b", fakeTts.ReceivedRequests.Last().Speaker);
+        Assert.Equal("Hello", fakeTts.ReceivedRequests.Last().Text);
+
+        controller.Stop();
+        await Task.WhenAll(play1, nextTask, switchTask).WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task NAudioTtsPlaybackController_HandlesNullCredentialsWithoutNullReference()
+    {
+        var sink = new MockAudioSink(blockDrain: false);
+        var fakeTts = new FakeTtsProvider(static async (req, _, ct) =>
+        {
+            await Task.Yield();
+            return new PcmAudioChunk([1, 2], req.SampleRate, 1, 16);
+        });
+
+        using var controller = new NAudioTtsPlaybackController(fakeTts, sink);
+        var block = new TranslatedBlock(
+            new DocumentBlock("b-null", DocumentBlockKind.Paragraph, default, "Hello", null, ColorRgb.Black, ColorRgb.White, 14, false, 0),
+            "你好",
+            false);
+        var settings = new DoubaoTtsSettings
+        {
+            AuthMode = DoubaoAuthMode.AppIdAccessKeyV3,
+            Endpoint = DoubaoTtsV3Provider.LegacyV3Endpoint,
+            ResourceId = "seed-tts-2.0",
+            ApiKey = null!,
+            AppId = null!,
+            AccessKey = null!
+        };
+
+        await controller.SpeakSingleBlockAsync(block, TtsTargetContent.TranslatedText, settings);
+        Assert.Equal(TtsPlaybackStatus.Idle, controller.Current.Status);
+        Assert.Single(fakeTts.ReceivedRequests);
+    }
+
+    private sealed class MultiChunkFakeTtsProvider(IReadOnlyList<int> chunkSizes) : ITtsProvider
+    {
+        public async IAsyncEnumerable<PcmAudioChunk> StreamSynthesizeAsync(
+            TtsRequest request,
+            DoubaoTtsSettings settings,
+            [EnumeratorCancellation] CancellationToken ct = default)
+        {
+            foreach (var size in chunkSizes)
+            {
+                await Task.Yield();
+                ct.ThrowIfCancellationRequested();
+                yield return new PcmAudioChunk(new byte[size], request.SampleRate, 1, 16);
+            }
+        }
+
+        public Task<ProviderTestResult> TestConnectionAsync(DoubaoTtsSettings settings, CancellationToken ct = default) =>
+            Task.FromResult(new ProviderTestResult(true, "OK", TimeSpan.Zero));
+
+        public IReadOnlyList<TtsVoicePreset> GetPresets() => [];
+    }
+
+    [Fact]
+    public async Task NAudioTtsPlaybackController_StreamPrebuffer_DelaysStartUntilThresholdAndFlushesShortClips()
+    {
+        // 24kHz 16-bit mono = 48,000 B/s -> 240ms jitter pre-buffer = 11,520 bytes.
+        // With 4,000 B chunks, Start() must wait until 3rd chunk (12,000 B >= 11,520 B), then stream 4th chunk.
+        var sink = new OrderTrackingSink();
+        var tts = new MultiChunkFakeTtsProvider([4000, 4000, 4000, 4000]);
+        using var controller = new NAudioTtsPlaybackController(tts, sink);
+        var block = new TranslatedBlock(
+            new DocumentBlock("b-stream", DocumentBlockKind.Paragraph, default, "Stream", null, ColorRgb.Black, ColorRgb.White, 14, false, 0),
+            "流式预缓冲测试",
+            false);
+
+        await controller.SpeakSingleBlockAsync(block, TtsTargetContent.TranslatedText, new DoubaoTtsSettings { ApiKey = "k1", SampleRate = 24000 });
+        Assert.Equal(["configure", "write:4000", "write:4000", "write:4000", "start", "write:4000"], sink.Events);
+
+        // Short clip (< 11,520 B) must still start immediately on stream end without hanging.
+        var shortSink = new OrderTrackingSink();
+        var shortTts = new MultiChunkFakeTtsProvider([2000]);
+        using var shortController = new NAudioTtsPlaybackController(shortTts, shortSink);
+        await shortController.SpeakSingleBlockAsync(block, TtsTargetContent.TranslatedText, new DoubaoTtsSettings { ApiKey = "k1", SampleRate = 24000 });
+        Assert.Equal(["configure", "write:2000", "start"], shortSink.Events);
+    }
 }
 
 
